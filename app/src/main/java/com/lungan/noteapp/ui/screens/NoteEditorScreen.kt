@@ -19,20 +19,25 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -40,18 +45,26 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.lungan.noteapp.core.CloudExporter
 import com.lungan.noteapp.core.Exporter
+import com.lungan.noteapp.core.GithubTokenStore
 import com.lungan.noteapp.core.MathRenderer
 import com.lungan.noteapp.core.PenSettings
 import com.lungan.noteapp.core.PenSettingsRepository
 import com.lungan.noteapp.core.PressureStylusCanvas
 import com.lungan.noteapp.core.StrokeCodec
+import com.lungan.noteapp.data.NoteEntity
 import com.lungan.noteapp.ui.state.NoteEditorViewModel
 import com.lungan.noteapp.ui.theme.AccentBlue
 import com.lungan.noteapp.ui.theme.AccentGreen
@@ -61,6 +74,7 @@ import com.lungan.noteapp.ui.theme.HandwrittenBody
 import com.lungan.noteapp.ui.theme.HandwrittenTitle
 import com.lungan.noteapp.ui.theme.Ink
 import com.lungan.noteapp.ui.theme.Paper
+import kotlinx.coroutines.launch
 
 data class OpButton(
     val label: String,
@@ -110,14 +124,22 @@ fun NoteEditorScreen(
     val penSettingsRepo = remember { PenSettingsRepository(context) }
     val penSettings by penSettingsRepo.settings.collectAsState(initial = PenSettings())
 
+    val exporter = remember { Exporter(context) }
+    val cloudExporter = remember { CloudExporter(context) }
+    val githubTokenStore = remember { GithubTokenStore(context) }
+    val githubToken by githubTokenStore.token.collectAsState(initial = "")
+    val scope = rememberCoroutineScope()
+
+    var showGistDialog by remember { mutableStateOf(false) }
+    var gistStatus by remember { mutableStateOf<String?>(null) }
+    var gistUploading by remember { mutableStateOf(false) }
+
     LaunchedEffect(penSettings.handwritingModel) {
         vm.setHandwritingLanguage(penSettings.handwritingModel)
     }
     LaunchedEffect(noteId, notebookId) {
         vm.load(noteId, notebookId)
     }
-
-    val exporter = remember { Exporter(context) }
 
     Scaffold(
         containerColor = Paper,
@@ -142,7 +164,7 @@ fun NoteEditorScreen(
                         Icon(Icons.Filled.Save, "Save")
                     }
                     IconButton(onClick = {
-                        val fakeNote = com.lungan.noteapp.data.NoteEntity(
+                        val fakeNote = NoteEntity(
                             id = noteId, notebookId = notebookId,
                             title = title,
                             rawText = mathTextValue.text,
@@ -156,7 +178,7 @@ fun NoteEditorScreen(
                         Icon(Icons.Filled.Image, "Export PNG")
                     }
                     IconButton(onClick = {
-                        val fakeNote = com.lungan.noteapp.data.NoteEntity(
+                        val fakeNote = NoteEntity(
                             id = noteId, notebookId = notebookId,
                             title = title,
                             rawText = mathTextValue.text,
@@ -168,6 +190,12 @@ fun NoteEditorScreen(
                         context.startActivity(exporter.shareIntent(file, Exporter.Format.PDF.mime))
                     }) {
                         Icon(Icons.Filled.Share, "Export PDF")
+                    }
+                    IconButton(onClick = {
+                        gistStatus = null
+                        showGistDialog = true
+                    }) {
+                        Icon(Icons.Filled.CloudUpload, "Upload to GitHub Gist")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)
@@ -206,7 +234,6 @@ fun NoteEditorScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                // Recreate canvas when note, page, or loaded version changes
                 key(noteId, currentPageIndex, loadedVersion) {
                     PressureStylusCanvas(
                         initialStrokes = strokes,
@@ -280,6 +307,92 @@ fun NoteEditorScreen(
             }
         }
     }
+
+    if (showGistDialog) {
+        GistUploadDialog(
+            token = githubToken,
+            status = gistStatus,
+            uploading = gistUploading,
+            onTokenChange = { t -> scope.launch { githubTokenStore.setToken(t) } },
+            onUpload = {
+                gistUploading = true
+                gistStatus = "Uploading…"
+                scope.launch {
+                    val fakeNote = NoteEntity(
+                        id = noteId, notebookId = notebookId,
+                        title = title.ifBlank { "Untitled" },
+                        rawText = mathTextValue.text,
+                        mathText = mathTextValue.text,
+                        lastResult = result
+                    )
+                    val res = cloudExporter.exportToGist(fakeNote, pages, githubToken)
+                    gistUploading = false
+                    gistStatus = when (res) {
+                        is CloudExporter.Result.Success ->
+                            "Uploaded! ${res.gistUrl}"
+                        is CloudExporter.Result.Failure ->
+                            "Failed: ${res.message}"
+                    }
+                }
+            },
+            onDismiss = { showGistDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun GistUploadDialog(
+    token: String,
+    status: String?,
+    uploading: Boolean,
+    onTokenChange: (String) -> Unit,
+    onUpload: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var tokenInput by remember(token) { mutableStateOf(token) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Upload to GitHub Gist") },
+        text = {
+            Column {
+                Text(
+                    "Create a token with the gist scope at " +
+                    "github.com/settings/tokens/new?scopes=gist",
+                    style = HandwrittenBody.copy(fontSize = 13.sp)
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = {
+                        tokenInput = it
+                        onTokenChange(it)
+                    },
+                    label = { Text("GitHub PAT") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                if (uploading) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp))
+                        Text("Uploading…")
+                    }
+                } else {
+                    Button(
+                        onClick = onUpload,
+                        enabled = tokenInput.isNotBlank()
+                    ) { Text("Upload as secret Gist") }
+                }
+                status?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, style = HandwrittenBody)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
 }
 
 @Composable
@@ -305,7 +418,7 @@ private fun PageNavigationBar(
             "Page ${currentPageIndex + 1} of $pageCount",
             style = HandwrittenBody.copy(fontWeight = FontWeight.Medium),
             modifier = Modifier.weight(1f),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            textAlign = TextAlign.Center
         )
         IconButton(onClick = onNext, enabled = currentPageIndex < pageCount - 1) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page")
