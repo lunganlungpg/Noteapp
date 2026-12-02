@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -17,20 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lungan.noteapp.ui.theme.Paper
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
- * Pressure + tilt + side-button aware stylus canvas. Tuned for the Xiaomi Pad 8
- * + Focus Pen Pro but works with any Android stylus (S Pen, Apple Pencil via
- * MotionEvent-compatible drivers, generic USI 2.0 pens, etc.).
- *
- * Highlights:
- *  - Pressure → stroke width via MotionEvent.getPressure()
- *  - Tilt → stroke widening via AXIS_TILT (calligraphic effect)
- *  - Side button (BUTTON_STYLUS_PRIMARY) → temporary eraser mode
- *  - Hover cursor (ACTION_HOVER_MOVE) → small ring preview before contact
- *  - Palm rejection → only TOOL_TYPE_STYLUS events accepted while a pen is down
+ * Pressure + tilt + side-button aware stylus canvas. Honours user settings from
+ * [PenSettingsRepository] (palm rejection, hover cursor, pressure multiplier,
+ * tilt toggle, side-button eraser, gesture exclusion).
  */
 class PressureCanvasView @JvmOverloads constructor(
     context: Context,
@@ -46,39 +38,42 @@ class PressureCanvasView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
         color = Color.parseColor("#1F2933")
     }
-
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f
         color = Color.parseColor("#E7DDC9")
     }
-
     private val marginPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.5f
         color = Color.parseColor("#E07A3C")
     }
-
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#D8CDB6")
         style = Paint.Style.FILL
     }
-
     private val hoverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.5f
         color = Color.parseColor("#3B6FA5")
     }
-
     private val eraserCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.5f
         color = Color.parseColor("#B0413E")
     }
 
+    // User-tunable settings
     var paperStyle: String = "RULED"
     var penColorArgb: Int = Color.parseColor("#1F2933")
     var palmRejection: Boolean = true
+    var showHoverCursor: Boolean = false
+    var pressureMultiplier: Float = 1.0f
+    var tiltEnabled: Boolean = true
+    var sideButtonEraser: Boolean = true
+    var gestureExclusionEnabled: Boolean = true
+    var minPenWidthPx: Float = 2f
+    var maxPenWidthPx: Float = 18f
     var onStrokesChanged: ((List<Stroke>) -> Unit)? = null
 
     // Hover state
@@ -86,7 +81,7 @@ class PressureCanvasView @JvmOverloads constructor(
     private var hoverY: Float = Float.NaN
     private var hoverRadius: Float = 12f
 
-    // Eraser state — set when pen side button is held
+    // Eraser state
     private var eraserActive: Boolean = false
     private val eraserRadiusPx: Float = 28f * resources.displayMetrics.density
 
@@ -104,6 +99,20 @@ class PressureCanvasView @JvmOverloads constructor(
         onStrokesChanged?.invoke(emptyList())
     }
 
+    // Request system to NOT intercept back-gestures inside our canvas so the
+    // user can draw to the very edge of the screen without leaving the app.
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        applyGestureExclusion()
+    }
+
+    private fun applyGestureExclusion() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        systemGestureExclusionRects = if (gestureExclusionEnabled && width > 0 && height > 0) {
+            listOf(Rect(0, 0, width, height))
+        } else emptyList()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         // Palm rejection: while a stylus is in use, only stylus events accepted.
         if (palmRejection) {
@@ -114,12 +123,12 @@ class PressureCanvasView @JvmOverloads constructor(
             }
         }
 
-        // Detect side-button press → temporary eraser mode
+        // Detect side-button press → temporary eraser mode (if user has it enabled)
         val buttonState = event.buttonState
         val sideButtonHeld =
             (buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 ||
             event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
-        eraserActive = sideButtonHeld
+        eraserActive = sideButtonEraser && sideButtonHeld
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -127,10 +136,9 @@ class PressureCanvasView @JvmOverloads constructor(
                 val y = event.y
                 val t = System.currentTimeMillis()
                 val p = normPressure(event.getPressure(0))
-                val tilt = axisValue(event, MotionEvent.AXIS_TILT, 0)
-                val orient = axisValue(event, MotionEvent.AXIS_ORIENTATION, 0)
+                val tilt = if (tiltEnabled) axisValue(event, MotionEvent.AXIS_TILT, 0) else 0f
+                val orient = if (tiltEnabled) axisValue(event, MotionEvent.AXIS_ORIENTATION, 0) else 0f
                 if (eraserActive) {
-                    // Start erasing immediately at the touch-down point
                     eraseAt(x, y)
                 } else {
                     currentStroke = Stroke(
@@ -147,8 +155,8 @@ class PressureCanvasView @JvmOverloads constructor(
                     val added = ArrayList<Point>(event.historySize + 1)
                     for (i in 0 until event.historySize) {
                         val p = normPressure(event.getHistoricalPressure(i))
-                        val tilt = axisValue(event, MotionEvent.AXIS_TILT, i, true)
-                        val orient = axisValue(event, MotionEvent.AXIS_ORIENTATION, i, true)
+                        val tilt = if (tiltEnabled) axisValue(event, MotionEvent.AXIS_TILT, i, true) else 0f
+                        val orient = if (tiltEnabled) axisValue(event, MotionEvent.AXIS_ORIENTATION, i, true) else 0f
                         added.add(Point(
                             event.getHistoricalX(i),
                             event.getHistoricalY(i),
@@ -158,15 +166,14 @@ class PressureCanvasView @JvmOverloads constructor(
                     added.add(Point(
                         event.x, event.y, t,
                         normPressure(event.pressure),
-                        axisValue(event, MotionEvent.AXIS_TILT, 0),
-                        axisValue(event, MotionEvent.AXIS_ORIENTATION, 0)
+                        if (tiltEnabled) axisValue(event, MotionEvent.AXIS_TILT, 0) else 0f,
+                        if (tiltEnabled) axisValue(event, MotionEvent.AXIS_ORIENTATION, 0) else 0f
                     ))
                     currentStroke = s.copy(
                         points = s.points + added,
                         widthPx = pressureToWidth(added.last().pressure, added.last().tiltRad)
                     )
                 } else if (eraserActive) {
-                    // Erase along the move path
                     val n = event.historySize
                     for (i in 0 until n) eraseAt(event.getHistoricalX(i), event.getHistoricalY(i))
                     eraseAt(event.x, event.y)
@@ -189,8 +196,8 @@ class PressureCanvasView @JvmOverloads constructor(
         return true
     }
 
-    // Hover cursor — pen is close to the screen but not in contact
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!showHoverCursor) return super.onGenericMotionEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
             hoverX = event.x
             hoverY = event.y
@@ -206,9 +213,6 @@ class PressureCanvasView @JvmOverloads constructor(
         return super.onGenericMotionEvent(event)
     }
 
-    /**
-     * Erase any committed stroke whose bounding box overlaps (x, y).
-     */
     private fun eraseAt(x: Float, y: Float) {
         val r = eraserRadiusPx
         val before = strokes.size
@@ -221,42 +225,37 @@ class PressureCanvasView @JvmOverloads constructor(
     }
 
     private fun normPressure(raw: Float): Float {
-        return if (raw <= 0f) 1f else raw.coerceIn(0.05f, 1.5f)
+        val clamped = if (raw <= 0f) 1f else raw.coerceIn(0.05f, 1.5f)
+        return (clamped * pressureMultiplier).coerceIn(0.05f, 1.5f)
     }
 
-    /**
-     * Pressure maps to 2..14 px. Tilt adds up to 4 px more (calligraphic effect)
-     * — a flatter pen presses a wider stroke.
-     */
     private fun pressureToWidth(p: Float, tiltRad: Float): Float {
-        val base = (2f + p * 12f)
-        val tiltFactor = (tiltRad / (Math.PI / 2.0)).toFloat().coerceIn(0f, 1f)
+        val base = (minPenWidthPx + (p / 1.5f) * (maxPenWidthPx - minPenWidthPx))
+        val tiltFactor = if (tiltEnabled) {
+            (tiltRad / (Math.PI / 2.0)).toFloat().coerceIn(0f, 1f)
+        } else 0f
         val tiltBoost = tiltFactor * 4f
-        return (base + tiltBoost).coerceIn(2f, 24f)
+        return (base + tiltBoost).coerceIn(minPenWidthPx, maxPenWidthPx + 4f)
     }
 
-    /** Read an axis value at the given historical index, with API guard. */
     private fun axisValue(
         event: MotionEvent,
         axis: Int,
         historyIndex: Int,
         historical: Boolean = false
-    ): Float {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            runCatching {
-                if (historical) event.getHistoricalAxisValue(axis, historyIndex)
-                else event.getAxisValue(axis, 0)
-            }.getOrDefault(0f)
-        } else 0f
-    }
+    ): Float = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+        runCatching {
+            if (historical) event.getHistoricalAxisValue(axis, historyIndex)
+            else event.getAxisValue(axis, 0)
+        }.getOrDefault(0f)
+    } else 0f
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         drawPaper(canvas)
         strokes.forEach { drawStroke(canvas, it) }
         currentStroke?.let { drawStroke(canvas, it) }
-        // Hover / eraser cursor
-        if (!hoverX.isNaN() && !hoverY.isNaN()) {
+        if (showHoverCursor && !hoverX.isNaN() && !hoverY.isNaN()) {
             val paint = if (eraserActive) eraserCursorPaint else hoverPaint
             canvas.drawCircle(hoverX, hoverY, hoverRadius, paint)
         }
@@ -266,13 +265,12 @@ class PressureCanvasView @JvmOverloads constructor(
         val w = width.toFloat()
         val h = height.toFloat()
         val density = resources.displayMetrics.density
-        val step = 48f * density // 48dp
+        val step = 48f * density
         when (paperStyle) {
             "RULED" -> {
                 var y = step
                 while (y < h) {
-                    canvas.drawLine(0f, y, w, y, linePaint)
-                    y += step
+                    canvas.drawLine(0f, y, w, y, linePaint); y += step
                 }
                 canvas.drawLine(64f * density, 0f, 64f * density, h, marginPaint)
             }
@@ -291,8 +289,7 @@ class PressureCanvasView @JvmOverloads constructor(
                 while (y < h) {
                     var x = step / 2f
                     while (x < w) {
-                        canvas.drawCircle(x, y, 1.6f, dotPaint)
-                        x += step
+                        canvas.drawCircle(x, y, 1.6f, dotPaint); x += step
                     }
                     y += step
                 }
@@ -322,25 +319,16 @@ class PressureCanvasView @JvmOverloads constructor(
         path.lineTo(last.x, last.y)
         canvas.drawPath(path, strokePaint)
     }
-
-    @Suppress("unused")
-    private fun orientToVector(orientationRad: Float, tiltRad: Float): Pair<Float, Float> {
-        // Projection of the pen onto the screen plane, for future calligraphic
-        // elliptical strokes.
-        val dx = sin(orientationRad) * kotlin.math.sin(tiltRad)
-        val dy = -cos(orientationRad) * kotlin.math.sin(tiltRad)
-        return dx to dy
-    }
 }
 
 @Composable
 fun PressureStylusCanvas(
     initialStrokes: List<Stroke>,
     reloadKey: Any?,
+    settings: PenSettings,
     modifier: Modifier = Modifier,
     paperStyle: String = "RULED",
     penColor: ComposeColor = ComposeColor(0xFF1F2933),
-    palmRejection: Boolean = true,
     onStrokesChanged: (List<Stroke>) -> Unit
 ) {
     Box(modifier = modifier.background(Paper)) {
@@ -350,7 +338,7 @@ fun PressureStylusCanvas(
                 PressureCanvasView(ctx).apply {
                     this.paperStyle = paperStyle
                     this.penColorArgb = penColor.value.toInt()
-                    this.palmRejection = palmRejection
+                    applySettings(settings)
                     this.onStrokesChanged = onStrokesChanged
                     setStrokes(initialStrokes)
                 }
@@ -358,9 +346,23 @@ fun PressureStylusCanvas(
             update = { view ->
                 view.paperStyle = paperStyle
                 view.penColorArgb = penColor.value.toInt()
-                view.palmRejection = palmRejection
+                view.applySettings(settings)
                 view.onStrokesChanged = onStrokesChanged
             }
         )
     }
+}
+
+/** Bulk-apply all settings to the view in one call (avoids 8 invalidations). */
+private fun PressureCanvasView.applySettings(s: PenSettings) {
+    palmRejection = s.palmRejection
+    showHoverCursor = s.showHoverCursor
+    pressureMultiplier = s.pressureMultiplier
+    tiltEnabled = s.tiltEnabled
+    sideButtonEraser = s.sideButtonEraser
+    gestureExclusionEnabled = s.systemGestureExclusion
+    minPenWidthPx = s.minPenWidthPx
+    maxPenWidthPx = s.maxPenWidthPx
+    // Re-apply gesture exclusion rect since the flag may have changed
+    requestLayout()
 }
