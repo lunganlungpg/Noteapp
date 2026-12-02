@@ -34,17 +34,27 @@ class NoteEditorViewModel(
     private val _title = MutableStateFlow("Untitled")
     val title: StateFlow<String> = _title.asStateFlow()
 
+    /** Paper style inherited from the parent notebook (RULED/GRID/DOTTED/BLANK). */
+    private val _paperStyle = MutableStateFlow("RULED")
+    val paperStyle: StateFlow<String> = _paperStyle.asStateFlow()
+
+    /**
+     * Incremented each time a note finishes loading. The editor screen uses
+     * this as a key() to recreate the pressure canvas with freshly loaded strokes
+     * without clobbering in-progress drawing.
+     */
+    private val _loadedVersion = MutableStateFlow(0)
+    val loadedVersion: StateFlow<Int> = _loadedVersion.asStateFlow()
+
     private var currentId: Long = 0L
     private var notebookId: Long = 0L
-
-    val note: StateFlow<NoteEntity?> =
-        MutableStateFlow<NoteEntity?>(null)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun load(noteId: Long, nbId: Long) {
         this.currentId = noteId
         this.notebookId = nbId
         viewModelScope.launch {
+            // Load paper style from parent notebook
+            repo.notebook(nbId)?.let { _paperStyle.value = it.paperStyle }
             if (noteId > 0) {
                 val n = repo.noteOnce(noteId) ?: return@launch
                 _title.value = n.title
@@ -52,6 +62,7 @@ class NoteEditorViewModel(
                 _result.value = n.lastResult
                 _strokes.value = StrokeCodec.decode(n.strokesJson)
             }
+            _loadedVersion.value += 1
         }
     }
 
@@ -71,6 +82,7 @@ class NoteEditorViewModel(
         _strokes.value = emptyList()
         _rawText.value = ""
         _result.value = null
+        _loadedVersion.value += 1
     }
 
     /** Force a calculation from the current recognized text. */
@@ -86,7 +98,7 @@ class NoteEditorViewModel(
             return
         }
         val v = ExpressionEvaluator.evaluate(candidate)
-        _result.value = v?.let { ExpressionEvaluator.formatResult(it) }
+        _result.value = v?.let { ExpressionEvaluator.formatAuto(it) }
     }
 
     /** Heuristic: pull the last line that looks mathy. */

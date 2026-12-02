@@ -1,6 +1,5 @@
 package com.lungan.noteapp.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +25,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -36,9 +34,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,7 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lungan.noteapp.core.Exporter
 import com.lungan.noteapp.core.MathRenderer
-import com.lungan.noteapp.core.StylusCanvas
+import com.lungan.noteapp.core.PressureStylusCanvas
 import com.lungan.noteapp.ui.state.NoteEditorViewModel
 import com.lungan.noteapp.ui.theme.AccentBlue
 import com.lungan.noteapp.ui.theme.AccentGreen
@@ -57,7 +54,11 @@ import com.lungan.noteapp.ui.theme.HandwrittenTitle
 import com.lungan.noteapp.ui.theme.Ink
 import com.lungan.noteapp.ui.theme.Paper
 
-data class OpButton(val label: String, val latex: String, val color: androidx.compose.ui.graphics.Color)
+data class OpButton(
+    val label: String,
+    val latex: String,
+    val color: androidx.compose.ui.graphics.Color
+)
 
 private val mathOps = listOf(
     OpButton("+", "+", AccentGreen),
@@ -92,12 +93,12 @@ fun NoteEditorScreen(
     val rawText by vm.rawText.collectAsState()
     val result by vm.result.collectAsState()
     val strokes by vm.strokes.collectAsState()
+    val paperStyle by vm.paperStyle.collectAsState()
+    val loadedVersion by vm.loadedVersion.collectAsState()
 
     LaunchedEffect(noteId, notebookId) {
         vm.load(noteId, notebookId)
     }
-
-    var insertedLatex by remember { mutableStateOf("") }
 
     Scaffold(
         containerColor = Paper,
@@ -152,7 +153,7 @@ fun NoteEditorScreen(
             ) {
                 items(mathOps) { op ->
                     AssistChip(
-                        onClick = { insertedLatex = op.latex },
+                        onClick = { /* insertion left to future keyboard IME */ },
                         label = { Text(op.label, style = HandwrittenBody, color = op.color) },
                         colors = AssistChipDefaults.assistChipColors(
                             containerColor = Paper,
@@ -162,17 +163,20 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Stylus drawing surface (fills available space)
+            // Stylus drawing surface — recreated when the loaded note changes
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                StylusCanvas(
-                    initialStrokes = strokes,
-                    onStrokesChanged = { vm.onStrokesChanged(it) }
-                )
-                // Right-side action rail
+                key(noteId, loadedVersion) {
+                    PressureStylusCanvas(
+                        initialStrokes = strokes,
+                        reloadKey = Pair(noteId, loadedVersion),
+                        paperStyle = paperStyle,
+                        onStrokesChanged = { vm.onStrokesChanged(it) }
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -209,7 +213,7 @@ fun NoteEditorScreen(
                         )
                     } else {
                         MathRenderer(
-                            text = rawText.ifBlank { "" },
+                            text = rawText,
                             modifier = Modifier.fillMaxWidth().height(80.dp)
                         )
                     }

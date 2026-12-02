@@ -6,19 +6,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -27,16 +23,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,15 +49,24 @@ import com.lungan.noteapp.ui.theme.AccentOrange
 import com.lungan.noteapp.ui.theme.HandwrittenTitle
 import com.lungan.noteapp.ui.theme.Paper
 
+private data class PaperChoice(val key: String, val label: String)
+private val PAPER_CHOICES = listOf(
+    PaperChoice("RULED", "Ruled"),
+    PaperChoice("GRID", "Grid"),
+    PaperChoice("DOTTED", "Dotted"),
+    PaperChoice("BLANK", "Blank")
+)
+
 @Composable
 fun NotebookListScreen(
     vm: NotebookListViewModel,
     onOpenNotebook: (NotebookEntity) -> Unit,
-    onCreateNotebook: (String) -> Unit
+    onCreateNotebook: (String, String) -> Unit
 ) {
     val notebooks by vm.notebooks.collectAsState()
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    var paperStyle by remember { mutableStateOf("RULED") }
 
     Scaffold(
         containerColor = Paper,
@@ -74,7 +78,7 @@ fun NotebookListScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { showCreate = true; newName = "" },
+                onClick = { showCreate = true; newName = ""; paperStyle = "RULED" },
                 icon = { Icon(Icons.Filled.Add, contentDescription = "New notebook") },
                 text = { Text("New notebook") },
                 containerColor = AccentOrange,
@@ -106,15 +110,35 @@ fun NotebookListScreen(
             onDismissRequest = { showCreate = false },
             title = { Text("New notebook") },
             text = {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    label = { Text("Name") }
-                )
+                Column {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("Name") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Paper style",
+                        modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
+                        style = HandwrittenTitle.copy(fontWeight = FontWeight.Medium)
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PAPER_CHOICES.forEach { choice ->
+                            FilterChip(
+                                selected = paperStyle == choice.key,
+                                onClick = { paperStyle = choice.key },
+                                label = { Text(choice.label) }
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (newName.isNotBlank()) onCreateNotebook(newName.trim())
+                    if (newName.isNotBlank())
+                        onCreateNotebook(newName.trim(), paperStyle)
                     showCreate = false
                 }) { Text("Create") }
             },
@@ -143,7 +167,6 @@ private fun NotebookCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            // Spine color stripe
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -156,6 +179,11 @@ private fun NotebookCard(
                     notebook.name,
                     style = HandwrittenTitle,
                     fontWeight = FontWeight.Medium
+                )
+                Text(
+                    notebook.paperStyle.lowercase(),
+                    style = HandwrittenTitle.copy(fontSize = 16.sp),
+                    color = color
                 )
             }
             IconButton(

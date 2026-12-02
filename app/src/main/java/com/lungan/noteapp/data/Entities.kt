@@ -10,6 +10,8 @@ data class NotebookEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val colorHex: String = "#E07A3C",
+    /** One of RULED, GRID, DOTTED, BLANK. */
+    val paperStyle: String = "RULED",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
