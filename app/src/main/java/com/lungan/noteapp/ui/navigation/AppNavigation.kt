@@ -47,7 +47,9 @@ fun NoteAppNavigation(
             NotebookListScreen(
                 vm = notebookVm,
                 onOpenNotebook = { nb -> nav.navigate(Routes.notes(nb.id)) },
-                onCreateNotebook = { notebookVm.createNotebook(it) }
+                onCreateNotebook = { name, paperStyle ->
+                    notebookVm.createNotebook(name, paperStyle)
+                }
             )
         }
         composable(
