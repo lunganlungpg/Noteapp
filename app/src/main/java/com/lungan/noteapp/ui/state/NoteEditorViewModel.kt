@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -31,7 +32,7 @@ class NoteEditorViewModel(
     private val _mathTextValue = MutableStateFlow(TextFieldValue(""))
     val mathTextValue: StateFlow<TextFieldValue> = _mathTextValue.asStateFlow()
 
-    /** Convenience: plain text version of the math field. */
+    /** Plain text version of the math field, derived for downstream consumers. */
     val rawText: StateFlow<String> =
         _mathTextValue.map { it.text }.stateIn(
             viewModelScope, SharingStarted.WhileSubscribed(5_000), ""
@@ -100,8 +101,6 @@ class NoteEditorViewModel(
             val recognized = runCatching { recognizer.recognize(newStrokes) }
                 .getOrDefault("")
             if (recognized.isNotBlank()) {
-                // Append the recognized chunk to whatever the user already has,
-                // separated by a newline so multiple writes accumulate.
                 val existing = _mathTextValue.value.text
                 val combined = if (existing.isBlank()) recognized
                                else "$existing\n$recognized"
@@ -166,8 +165,3 @@ class NoteEditorViewModel(
         }
     }
 }
-
-// Local import to avoid pulling kotlinx-flow-map helper at file top
-private fun <T> kotlinx.coroutines.flow.Flow<T>.map(
-    transform: suspend (T) -> T
-): kotlinx.coroutines.flow.Flow<T> = kotlinx.coroutines.flow.transform { emit(transform(it)) }

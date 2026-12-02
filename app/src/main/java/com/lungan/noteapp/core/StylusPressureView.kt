@@ -79,7 +79,6 @@ class PressureCanvasView @JvmOverloads constructor(
         color = Color.parseColor("#B0413E")
     }
 
-    // User-tunable settings
     var paperStyle: String = "RULED"
     var penColorArgb: Int = Color.parseColor("#1F2933")
     var palmRejection: Boolean = true
@@ -186,7 +185,6 @@ class PressureCanvasView @JvmOverloads constructor(
                         points = s.points + added,
                         widthPx = pressureToWidth(added.last().pressure, added.last().tiltRad)
                     )
-                    // Drop previously-predicted points; we'll recompute them.
                     predictedPoints.clear()
                     updatePredictedPoints()
                 } else if (eraserActive) {
@@ -269,10 +267,7 @@ class PressureCanvasView @JvmOverloads constructor(
 
     /**
      * Extrapolate 2 future points from the last two real samples so the ink
-     * visually "leads" the actual pen position by ~16 ms. On Android 14+ the
-     * platform may also supply MotionEvent.FLAG_PREDICTED samples in the
-     * history; we treat them the same way (added then discarded on the next
-     * real ACTION_MOVE).
+     * visually "leads" the actual pen position by ~16 ms.
      */
     private fun updatePredictedPoints() {
         if (!predictedInkEnabled) return
@@ -357,12 +352,9 @@ class PressureCanvasView @JvmOverloads constructor(
     }
 
     /**
-     * Render a stroke. If the pen reported tilt or orientation, draw a
-     * calligraphic brush — each sample becomes a rotated ellipse whose major
+     * Calligraphic brush: each sample becomes a rotated ellipse whose major
      * axis runs along the pen's azimuth and whose minor axis is the pressure-
-     * based width. Overlapping ellipses form a continuous ink trail with
-     * proper calligraphic variation. Falls back to a smooth quadratic path
-     * when no tilt data is available.
+     * based width. Falls back to a smooth quadratic path when no tilt data.
      */
     private fun drawStroke(canvas: Canvas, stroke: Stroke) {
         if (stroke.points.isEmpty()) return
@@ -389,7 +381,6 @@ class PressureCanvasView @JvmOverloads constructor(
             canvas.drawOval(rect, fillPaint)
             canvas.restore()
         }
-        // Connect sparse samples so the trail stays continuous
         if (stroke.points.size >= 2) {
             strokePaint.color = stroke.colorArgb.toInt()
             strokePaint.strokeWidth = stroke.widthPx * 0.6f
@@ -423,9 +414,7 @@ class PressureCanvasView @JvmOverloads constructor(
         canvas.drawPath(path, strokePaint)
     }
 
-    /**
-     * Rasterise the current canvas to a Bitmap. Used by PNG export.
-     */
+    /** Rasterise the current canvas to a Bitmap. */
     fun captureBitmap(): Bitmap {
         val w = if (width > 0) width else 1080
         val h = if (height > 0) height else 1500
@@ -450,10 +439,9 @@ class PressureCanvasView @JvmOverloads constructor(
             heightPx: Int,
             density: Float
         ): Bitmap {
-            val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_888B)
+            val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             canvas.drawColor(Color.parseColor("#FAF6F0"))
-            // Reuse static helpers
             val tmpLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE; strokeWidth = 1f
                 color = Color.parseColor("#E7DDC9")
