@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -64,7 +65,8 @@ fun NotebookListScreen(
     vm: NotebookListViewModel,
     onOpenNotebook: (NotebookEntity) -> Unit,
     onCreateNotebook: (String, String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenMatrixSolver: () -> Unit
 ) {
     val notebooks by vm.notebooks.collectAsState()
     var showCreate by remember { mutableStateOf(false) }
@@ -77,6 +79,9 @@ fun NotebookListScreen(
             TopAppBar(
                 title = { Text("Notebooks", style = HandwrittenTitle) },
                 actions = {
+                    IconButton(onClick = onOpenMatrixSolver) {
+                        Icon(Icons.Filled.Calculate, contentDescription = "Matrix Solver")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "Pen settings")
                     }

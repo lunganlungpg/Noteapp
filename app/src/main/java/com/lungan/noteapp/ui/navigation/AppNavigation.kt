@@ -11,6 +11,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.lungan.noteapp.ui.screens.GraphScreen
+import com.lungan.noteapp.ui.screens.MatrixSolverScreen
 import com.lungan.noteapp.ui.screens.NoteEditorScreen
 import com.lungan.noteapp.ui.screens.NotebookListScreen
 import com.lungan.noteapp.ui.screens.NotesListScreen
@@ -25,6 +26,7 @@ object Routes {
     const val EDITOR = "editor/{notebookId}/{noteId}"
     const val GRAPH = "graph/{expr}"
     const val SETTINGS = "settings"
+    const val MATRIX_SOLVER = "matrix-solver"
 
     fun notes(nbId: Long) = "notes/$nbId"
     fun editor(nbId: Long, noteId: Long = 0L) = "editor/$nbId/$noteId"
@@ -52,7 +54,8 @@ fun NoteAppNavigation(
                 onCreateNotebook = { name, paperStyle ->
                     notebookVm.createNotebook(name, paperStyle)
                 },
-                onOpenSettings = { nav.navigate(Routes.SETTINGS) }
+                onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+                onOpenMatrixSolver = { nav.navigate(Routes.MATRIX_SOLVER) }
             )
         }
         composable(
@@ -97,6 +100,9 @@ fun NoteAppNavigation(
         }
         composable(Routes.SETTINGS) {
             SettingsScreen(onBack = { nav.popBackStack() })
+        }
+        composable(Routes.MATRIX_SOLVER) {
+            MatrixSolverScreen(onBack = { nav.popBackStack() })
         }
     }
 }
