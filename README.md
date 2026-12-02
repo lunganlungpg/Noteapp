@@ -9,8 +9,17 @@ stored offline.
 
 - **Pressure-sensitive stylus drawing** with **palm rejection** (only
   `TOOL_TYPE_STYLUS` events are accepted when palm rejection is on).
-  Stroke width varies with `MotionEvent.getPressure()`. See
-  `core/StylusPressureView.kt`.
+  Stroke width varies with `MotionEvent.getPressure()`.
+- **Tilt-aware strokes** — pen tilt (via `AXIS_TILT`) widens the stroke in a
+  calligraphic way; azimuth (`AXIS_ORIENTATION`) is captured for future
+  elliptical stroke rendering.
+- **Side-button eraser** — when the pen barrel button is held
+  (`BUTTON_STYLUS_PRIMARY`) or the pen is flipped to its eraser end
+  (`TOOL_TYPE_ERASER`), strokes under the cursor are erased on the fly.
+- **Hover cursor** — a small ring follows the pen while it hovers above the
+  glass (within the pen's hover range of ~12 mm).
+- **High refresh rate** — the activity requests the highest available display
+  mode (144 Hz on the Xiaomi Pad 8) so ink renders smoothly.
 - **Four paper styles** per notebook: Ruled, Grid, Dotted, Blank. Set when
   creating a notebook; the editor canvas honours it.
 - **Handwriting recognition** via ML Kit Digital Ink Recognition, piped through
@@ -34,6 +43,33 @@ stored offline.
   swap them in by editing `ui/theme/Type.kt`.
 - **Offline by default** — Room + on-device ML Kit model + bundled KaTeX.
 
+## Tested target hardware
+
+Built and tuned for the **Xiaomi Pad 8** + **Xiaomi Focus Pen Pro** but works
+with any Android tablet that ships a USI 2.0 / Wacom-style active stylus.
+
+| Spec | Xiaomi Pad 8 | Noteapp behaviour |
+|------|--------------|-------------------|
+| Display | 11.65" 2880×1800 3:2, 144Hz | `MainActivity.requestHighRefreshRate()` picks the highest refresh rate at the current resolution |
+| DPI | ~360 (≈800dp smallest width) | `values-sw720dp/dimens.xml` enlarges chips, toolbar icons, recognised panel |
+| Pen pressure | up to 8192 levels | `MotionEvent.getPressure()` normalised 0..1 → stroke width 2..14 px |
+| Pen tilt | yes | `AXIS_TILT` (rad) widens stroke by up to +4 px |
+| Pen azimuth | yes | `AXIS_ORIENTATION` (rad) captured per point |
+| Pen barrel button | single | `BUTTON_STYLUS_PRIMARY` → temporary eraser mode |
+| Pen hover | ~12 mm range | `ACTION_HOVER_MOVE` → on-screen ring cursor |
+| Palm rejection | n/a | only `TOOL_TYPE_STYLUS` / `TOOL_TYPE_ERASER` events accepted |
+
+The Focus Pen Pro's Bluetooth pairing is handled by HyperOS / Android at the
+system level — the app does not need to manage it. The pen works in standard
+MotionEvent mode even without pairing (just with slightly higher latency).
+
+### Other supported pens
+
+- **Samsung S Pen** (Galaxy Tab S series) — same MotionEvent API.
+- ** Lenovo Precision Pen 3 / 2** — USI 2.0.
+- **USI 2.0 certified pens** (HP, Dell, ASUS tablet pens).
+- **Apple Pencil** — not supported (different platform).
+
 ## Tech stack
 
 | Concern        | Choice                                                  |
@@ -41,7 +77,7 @@ stored offline.
 | Language       | Kotlin 2.0.20                                            |
 | UI             | Jetpack Compose (Material3, BOM 2024.09.03)             |
 | Build          | Android Gradle Plugin 8.5.2 / Gradle 8.9                |
-| Min SDK        | 26 (Android 8.0)                                         |
+| Min SDK        | 26 (Android 8.0); tilt + side-button require API 21+    |
 | Storage        | Room 2.6.1 (DB v2, with migration from v1)              |
 | Handwriting    | ML Kit Digital Ink Recognition 18.1.0                   |
 | Math eval      | exp4j 0.4.8                                             |
@@ -60,55 +96,58 @@ stored offline.
    ```
 3. Open in **Android Studio Koala / Ladybug or newer**.
 4. Let Gradle sync — it will download the Compose BOM, ML Kit, exp4j, etc.
-5. Plug in your Android tablet (enable USB debugging) or start a tablet emulator.
+5. Plug in your Xiaomi Pad 8 (enable USB debugging in Developer Options) or
+   start a tablet emulator with stylus support.
 6. Click **Run ▶**.
 
-### First-launch steps
+### First-launch steps on the Pad 8
 
-The ML Kit English handwriting model is **not** bundled in the APK — it is
-downloaded on first use via ML Kit's `RemoteModelManager`. To trigger download
-explicitly, call `HandwritingRecognizer.ensureModelDownloaded()`. The editor
-screen calls recognition lazily, so you can also just start writing — ML Kit
-will fetch the model on demand.
+1. Make sure the Focus Pen Pro is paired via Bluetooth in HyperOS Settings
+   → Bluetooth (this enables the low-latency mode).
+2. Disable "Palm touch" under HyperOS → Pen settings if you want stricter palm
+   rejection, or leave it enabled if you'd rather use your finger too.
+3. Launch Noteapp and start writing — ML Kit will download the English
+   handwriting model on first stroke.
 
 ## Project structure
 
 ```
 app/
 └── src/main/
-    ├── AndroidManifest.xml
-    ├── assets/katex/         # populated by tools/setup_assets.sh (optional)
+    ├── AndroidManifest.xml           # tablet + stylus features, resizeable
+    ├── assets/katex/                  # populated by tools/setup_assets.sh
     ├── res/
-    │   ├── drawable/         # adaptive icon
-    │   ├── font/             # handwritten TTFs (populated by setup script)
+    │   ├── drawable/                  # adaptive icon
+    │   ├── font/                      # handwritten TTFs (populated by setup script)
     │   ├── mipmap-anydpi-v26/
-    │   ├── values/           # colors, strings, themes
-    │   └── xml/              # backup, file_paths
+    │   ├── values/                    # default dimensions + colors + themes
+    │   ├── values-sw720dp/dimens.xml  # tablet-specific sizes
+    │   └── xml/                       # backup, file_paths
     └── java/com/lungan/noteapp/
-        ├── MainActivity.kt
+        ├── MainActivity.kt            # requests high refresh rate
         ├── NoteApp.kt
         ├── core/
-        │   ├── Stroke.kt
-        │   ├── StylusCanvas.kt             # Compose-only canvas (legacy)
-        │   ├── StylusPressureView.kt       # AndroidView + MotionEvent
+        │   ├── Stroke.kt              # Point/Stroke with pressure + tilt + orientation
+        │   ├── StylusCanvas.kt        # Compose-only canvas (legacy)
+        │   ├── StylusPressureView.kt  # AndroidView + MotionEvent + tilt + eraser + hover
         │   ├── HandwritingRecognizer.kt
-        │   ├── HandwritingPostProcessor.kt # symbol/word mapping
-        │   ├── MathRenderer.kt             # KaTeX (asset or CDN)
-        │   ├── ExpressionEvaluator.kt      # exp4j + formats
-        │   ├── GraphPlotter.kt             # pan/zoom plotter
+        │   ├── HandwritingPostProcessor.kt
+        │   ├── MathRenderer.kt
+        │   ├── ExpressionEvaluator.kt
+        │   ├── GraphPlotter.kt        # pan/zoom plotter
         │   └── Exporter.kt
-        ├── data/                            # Room entities, DAOs, migration
+        ├── data/                      # Room entities, DAOs, migration
         └── ui/
-            ├── theme/                       # paper palette + handwritten type
-            ├── state/                       # ViewModels
+            ├── theme/
+            ├── state/
             ├── navigation/AppNavigation.kt
             └── screens/
-                ├── NotebookListScreen.kt   # with paper-style picker
+                ├── NotebookListScreen.kt
                 ├── NotesListScreen.kt
-                ├── NoteEditorScreen.kt     # uses PressureStylusCanvas
+                ├── NoteEditorScreen.kt
                 └── GraphScreen.kt
 
-tools/setup_assets.sh   # downloads KaTeX + fonts into the project
+tools/setup_assets.sh
 ```
 
 ## Usage
@@ -117,11 +156,12 @@ tools/setup_assets.sh   # downloads KaTeX + fonts into the project
    (Ruled / Grid / Dotted / Blank).
 2. **Open the notebook → New note**.
 3. In the editor:
-   - Tap a math operation chip (+, ×, √, π, ∫, Σ, sin, cos, log, frac…) to
-     see what's available (full insertion via keyboard IME is a future task).
-   - **Write** on the paper surface with your stylus. Stroke width responds to
-     pen pressure; resting your palm on the screen is ignored while the pen is
-     in contact.
+   - **Write** on the paper surface with your stylus. Stroke width responds
+     to pen pressure; tilt widens the stroke further; resting your palm on the
+     screen is ignored while the pen is in contact.
+   - **Hold the pen side button** (or flip the pen if it has an eraser end) to
+     switch to eraser mode — a red ring follows the pen and strokes under it
+     are removed.
    - When you lift the pen, strokes go to ML Kit → post-processed → recognized
      text appears in the **Recognized** panel below, rendered with KaTeX.
    - If the recognized text contains a math expression, the **result** appears
@@ -136,13 +176,16 @@ tools/setup_assets.sh   # downloads KaTeX + fonts into the project
 - [ ] **Operation chip insertion** — currently chips are visual only. Wire
       them to insert their LaTeX snippet at the cursor in an editable math text
       field (or insert into the recognized text buffer).
-- [ ] **Cloud sync** (optional) — export to Google Drive / GitHub Gist.
+- [ ] **Calligraphic elliptical strokes** — currently tilt only widens the
+      stroke. Render an ellipse oriented by `AXIS_ORIENTATION` and sized by
+      `AXIS_TILT` for true brush behaviour (skeleton code in
+      `StylusPressureView.orientToVector`).
+- [ ] **Predicted motion events (Android 14+)** — use
+      `MotionEvent.FLAG_PREDICTED` for ink that arrives before the actual
+      sample, reducing perceived latency at 144Hz.
 - [ ] **Multi-page notes** — currently each note is a single canvas.
-- [ ] **Math-aware ML Kit model** — the default English model handles digits
-      and Latin letters well; for heavier math, swap in a domain-specific model
-      or improve the post-processor.
-- [ ] **Eraser tool** — toggle that uses `TOOL_TYPE_ERASER` to delete strokes.
-- [ ] **Export to image (PNG)** — rasterise the canvas.
+- [ ] **PNG export** — rasterise the canvas.
+- [ ] **Cloud sync** — Google Drive / GitHub Gist export.
 
 ## License
 
