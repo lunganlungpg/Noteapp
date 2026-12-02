@@ -13,42 +13,59 @@ import com.google.mlkit.digitalink.model.RemoteModelManager
 import kotlinx.coroutines.tasks.await
 
 /**
- * Wraps ML Kit Digital Ink Recognition and pipes the result through
- * [HandwritingPostProcessor] so that symbols like √, ×, π get mapped to
- * sqrt, *, pi — making the output directly usable by [ExpressionEvaluator].
+ * Wraps ML Kit Digital Ink Recognition. Language can be switched at runtime
+ * via [setLanguage] — handy when the user changes the handwriting model in
+ * Settings. Output is piped through [HandwritingPostProcessor].
  */
-class HandwritingRecognizer(context: Context) {
+class HandwritingRecognizer(
+    context: Context,
+    initialLanguage: String = "en"
+) {
 
-    private val modelIdentifier: InkRecognitionModelIdentifier =
-        InkRecognitionModelIdentifier.fromLanguageTag("en")
-            ?: error("No model for language tag 'en'")
-
-    private val model: InkRecognitionModel =
-        InkRecognitionModel.builder(modelIdentifier).build()
-
-    private val recognizer: DigitalInkRecognizer =
-        DigitalInkRecognizer.getClient(
-            DigitalInkRecognizerOptions.builder(model).build()
-        )
+    @Volatile private var currentTag: String = initialLanguage
+    @Volatile private var model: InkRecognitionModel
+    @Volatile private var recognizer: DigitalInkRecognizer
 
     private val remoteManager = RemoteModelManager.getInstance()
 
-    /** Triggers a background download of the English handwriting model. */
+    init {
+        val mid = InkRecognitionModelIdentifier.fromLanguageTag(initialLanguage)
+            ?: error("No ML Kit model for language tag '$initialLanguage'")
+        model = InkRecognitionModel.builder(mid).build()
+        recognizer = DigitalInkRecognizer.getClient(
+            DigitalInkRecognizerOptions.builder(model).build()
+        )
+    }
+
+    /**
+     * Switch the recognition language at runtime. Safe to call from any thread;
+     * the next [recognize] call uses the new language.
+     */
+    fun setLanguage(tag: String) {
+        if (tag == currentTag) return
+        val mid = InkRecognitionModelIdentifier.fromLanguageTag(tag) ?: return
+        val newModel = InkRecognitionModel.builder(mid).build()
+        val newRec = DigitalInkRecognizer.getClient(
+            DigitalInkRecognizerOptions.builder(newModel).build()
+        )
+        synchronized(this) {
+            runCatching { recognizer.close() }
+            recognizer = newRec
+            model = newModel
+            currentTag = tag
+        }
+    }
+
     suspend fun ensureModelDownloaded(requireWifi: Boolean = false) {
         val builder = DownloadConditions.Builder()
         if (requireWifi) builder.requireWifi()
         runCatching { remoteManager.download(model, builder.build()).await() }
     }
 
-    /** True if the model is already on-device. */
     suspend fun isModelDownloaded(): Boolean =
         runCatching { remoteManager.isModelDownloaded(model).await() }
             .getOrDefault(false)
 
-    /**
-     * Convert a list of [Stroke]s into a recognized, post-processed string.
-     * Returns "" if nothing was recognized.
-     */
     suspend fun recognize(strokes: List<Stroke>): String {
         if (strokes.isEmpty()) return ""
         val ink = inkFromStrokes(strokes)
@@ -56,7 +73,8 @@ class HandwritingRecognizer(context: Context) {
             .setPreContext("")
             .setWritingArea(WritingArea.builder(1024f, 1024f).build())
             .build()
-        val result = runCatching { recognizer.recognize(ink).await() }
+        val rec = recognizer  // capture volatile read
+        val result = runCatching { rec.recognize(ink).await() }
             .getOrNull() ?: return ""
         return HandwritingPostProcessor.process(result.text.trim())
     }

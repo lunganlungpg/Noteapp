@@ -43,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lungan.noteapp.core.Exporter
 import com.lungan.noteapp.core.MathRenderer
+import com.lungan.noteapp.core.PenSettings
+import com.lungan.noteapp.core.PenSettingsRepository
 import com.lungan.noteapp.core.PressureStylusCanvas
 import com.lungan.noteapp.ui.state.NoteEditorViewModel
 import com.lungan.noteapp.ui.theme.AccentBlue
@@ -95,6 +97,15 @@ fun NoteEditorScreen(
     val strokes by vm.strokes.collectAsState()
     val paperStyle by vm.paperStyle.collectAsState()
     val loadedVersion by vm.loadedVersion.collectAsState()
+
+    // Pen settings (live-updated when the user toggles in Settings)
+    val penSettingsRepo = remember { PenSettingsRepository(context) }
+    val penSettings by penSettingsRepo.settings.collectAsState(initial = PenSettings())
+
+    // Push handwriting language changes to the recognizer
+    LaunchedEffect(penSettings.handwritingModel) {
+        vm.setHandwritingLanguage(penSettings.handwritingModel)
+    }
 
     LaunchedEffect(noteId, notebookId) {
         vm.load(noteId, notebookId)
@@ -163,7 +174,8 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Stylus drawing surface — recreated when the loaded note changes
+            // Stylus drawing surface — recreated when the loaded note changes.
+            // Pen settings are applied live via the AndroidView update callback.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -173,6 +185,7 @@ fun NoteEditorScreen(
                     PressureStylusCanvas(
                         initialStrokes = strokes,
                         reloadKey = Pair(noteId, loadedVersion),
+                        settings = penSettings,
                         paperStyle = paperStyle,
                         onStrokesChanged = { vm.onStrokesChanged(it) }
                     )

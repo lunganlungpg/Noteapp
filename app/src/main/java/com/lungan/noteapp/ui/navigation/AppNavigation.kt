@@ -14,6 +14,7 @@ import com.lungan.noteapp.ui.screens.GraphScreen
 import com.lungan.noteapp.ui.screens.NoteEditorScreen
 import com.lungan.noteapp.ui.screens.NotebookListScreen
 import com.lungan.noteapp.ui.screens.NotesListScreen
+import com.lungan.noteapp.ui.screens.SettingsScreen
 import com.lungan.noteapp.ui.state.NoteEditorViewModel
 import com.lungan.noteapp.ui.state.NotebookListViewModel
 import java.net.URLEncoder
@@ -23,6 +24,7 @@ object Routes {
     const val NOTES = "notes/{notebookId}"
     const val EDITOR = "editor/{notebookId}/{noteId}"
     const val GRAPH = "graph/{expr}"
+    const val SETTINGS = "settings"
 
     fun notes(nbId: Long) = "notes/$nbId"
     fun editor(nbId: Long, noteId: Long = 0L) = "editor/$nbId/$noteId"
@@ -49,7 +51,8 @@ fun NoteAppNavigation(
                 onOpenNotebook = { nb -> nav.navigate(Routes.notes(nb.id)) },
                 onCreateNotebook = { name, paperStyle ->
                     notebookVm.createNotebook(name, paperStyle)
-                }
+                },
+                onOpenSettings = { nav.navigate(Routes.SETTINGS) }
             )
         }
         composable(
@@ -91,6 +94,9 @@ fun NoteAppNavigation(
                 expression = expr,
                 onBack = { nav.popBackStack() }
             )
+        }
+        composable(Routes.SETTINGS) {
+            SettingsScreen(onBack = { nav.popBackStack() })
         }
     }
 }

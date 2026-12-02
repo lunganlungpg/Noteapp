@@ -34,15 +34,9 @@ class NoteEditorViewModel(
     private val _title = MutableStateFlow("Untitled")
     val title: StateFlow<String> = _title.asStateFlow()
 
-    /** Paper style inherited from the parent notebook (RULED/GRID/DOTTED/BLANK). */
     private val _paperStyle = MutableStateFlow("RULED")
     val paperStyle: StateFlow<String> = _paperStyle.asStateFlow()
 
-    /**
-     * Incremented each time a note finishes loading. The editor screen uses
-     * this as a key() to recreate the pressure canvas with freshly loaded strokes
-     * without clobbering in-progress drawing.
-     */
     private val _loadedVersion = MutableStateFlow(0)
     val loadedVersion: StateFlow<Int> = _loadedVersion.asStateFlow()
 
@@ -53,7 +47,6 @@ class NoteEditorViewModel(
         this.currentId = noteId
         this.notebookId = nbId
         viewModelScope.launch {
-            // Load paper style from parent notebook
             repo.notebook(nbId)?.let { _paperStyle.value = it.paperStyle }
             if (noteId > 0) {
                 val n = repo.noteOnce(noteId) ?: return@launch
@@ -67,6 +60,11 @@ class NoteEditorViewModel(
     }
 
     fun setTitle(t: String) { _title.value = t }
+
+    /** Forward a handwriting language change from settings to the recognizer. */
+    fun setHandwritingLanguage(tag: String) {
+        recognizer.setLanguage(tag)
+    }
 
     fun onStrokesChanged(newStrokes: List<Stroke>) {
         _strokes.value = newStrokes
@@ -85,7 +83,6 @@ class NoteEditorViewModel(
         _loadedVersion.value += 1
     }
 
-    /** Force a calculation from the current recognized text. */
     fun recompute() {
         maybeRecompute()
     }
@@ -101,7 +98,6 @@ class NoteEditorViewModel(
         _result.value = v?.let { ExpressionEvaluator.formatAuto(it) }
     }
 
-    /** Heuristic: pull the last line that looks mathy. */
     private fun pickExpression(text: String): String? =
         text.lines().lastOrNull { ExpressionEvaluator.looksMathy(it) }
 
