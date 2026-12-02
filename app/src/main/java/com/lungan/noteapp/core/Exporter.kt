@@ -7,15 +7,17 @@ import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
 import com.lungan.noteapp.data.NoteEntity
 import com.lungan.noteapp.data.NotebookEntity
+import com.lungan.noteapp.core.StylusPressureView.Companion.renderStrokesToBitmap
 import java.io.File
 
 /**
- * Exports notes to PDF, Markdown, or LaTeX.
+ * Exports notes to PDF, PNG, Markdown, or LaTeX.
  */
 class Exporter(private val context: Context) {
 
     enum class Format(val mime: String, val ext: String) {
         PDF("application/pdf", "pdf"),
+        PNG("image/png", "png"),
         MARKDOWN("text/markdown", "md"),
         LATEX("application/x-tex", "tex")
     }
@@ -29,6 +31,7 @@ class Exporter(private val context: Context) {
         val out = File(exportDir, "${safeName}.${format.ext}")
         when (format) {
             Format.PDF -> writePdf(note, notebook, out)
+            Format.PNG -> writePng(note, out)
             Format.MARKDOWN -> writeMarkdown(note, notebook, out)
             Format.LATEX -> writeLatex(note, notebook, out)
         }
@@ -51,7 +54,7 @@ class Exporter(private val context: Context) {
 
     private fun writePdf(note: NoteEntity, notebook: NotebookEntity?, out: File) {
         val doc = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create() // A4
+        val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
         val page = doc.startPage(pageInfo)
         val canvas = page.canvas
         val titlePaint = Paint().apply {
@@ -68,7 +71,6 @@ class Exporter(private val context: Context) {
             textSize = 14f
             isFakeBoldText = true
         }
-
         var y = 60f
         canvas.drawText(note.title, 36f, y, titlePaint); y += 32
         notebook?.let {
@@ -86,6 +88,17 @@ class Exporter(private val context: Context) {
         doc.finishPage(page)
         out.outputStream().use { doc.writeTo(it) }
         doc.close()
+    }
+
+    private fun writePng(note: NoteEntity, out: File) {
+        val density = context.resources.displayMetrics.density
+        val strokes = StrokeCodec.decode(note.strokesJson)
+        val paperStyle = "RULED"  // could be inherited from notebook in future
+        val width = (800 * density).toInt()
+        val height = (1100 * density).toInt()
+        val bitmap = renderStrokesToBitmap(strokes, paperStyle, width, height, density)
+        out.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
     }
 
     private fun writeMarkdown(note: NoteEntity, notebook: NotebookEntity?, out: File) {

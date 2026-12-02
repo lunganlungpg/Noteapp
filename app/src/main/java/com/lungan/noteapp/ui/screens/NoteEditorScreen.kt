@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AssistChip
@@ -39,7 +40,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.lungan.noteapp.core.Exporter
 import com.lungan.noteapp.core.MathRenderer
@@ -92,24 +97,24 @@ fun NoteEditorScreen(
 ) {
     val context = LocalContext.current
     val title by vm.title.collectAsState()
+    val mathTextValue by vm.mathTextValue.collectAsState()
     val rawText by vm.rawText.collectAsState()
     val result by vm.result.collectAsState()
     val strokes by vm.strokes.collectAsState()
     val paperStyle by vm.paperStyle.collectAsState()
     val loadedVersion by vm.loadedVersion.collectAsState()
 
-    // Pen settings (live-updated when the user toggles in Settings)
     val penSettingsRepo = remember { PenSettingsRepository(context) }
     val penSettings by penSettingsRepo.settings.collectAsState(initial = PenSettings())
 
-    // Push handwriting language changes to the recognizer
     LaunchedEffect(penSettings.handwritingModel) {
         vm.setHandwritingLanguage(penSettings.handwritingModel)
     }
-
     LaunchedEffect(noteId, notebookId) {
         vm.load(noteId, notebookId)
     }
+
+    val exporter = remember { Exporter(context) }
 
     Scaffold(
         containerColor = Paper,
@@ -133,18 +138,34 @@ fun NoteEditorScreen(
                     IconButton(onClick = onPersist) {
                         Icon(Icons.Filled.Save, "Save")
                     }
-                    val exporter = remember { Exporter(context) }
+                    // PNG export
                     IconButton(onClick = {
                         val fakeNote = com.lungan.noteapp.data.NoteEntity(
                             id = noteId, notebookId = notebookId,
-                            title = title, rawText = rawText, mathText = rawText,
-                            lastResult = result
+                            title = title,
+                            rawText = mathTextValue.text,
+                            mathText = mathTextValue.text,
+                            lastResult = result,
+                            strokesJson = com.lungan.noteapp.core.StrokeCodec.encode(strokes)
                         )
-                        val file = exporter.export(
-                            fakeNote,
-                            notebook = null,
-                            Exporter.Format.PDF
+                        val file = exporter.export(fakeNote, null, Exporter.Format.PNG)
+                        context.startActivity(
+                            exporter.shareIntent(file, Exporter.Format.PNG.mime)
                         )
+                    }) {
+                        Icon(Icons.Filled.Image, "Export PNG")
+                    }
+                    // PDF export
+                    IconButton(onClick = {
+                        val fakeNote = com.lungan.noteapp.data.NoteEntity(
+                            id = noteId, notebookId = notebookId,
+                            title = title,
+                            rawText = mathTextValue.text,
+                            mathText = mathTextValue.text,
+                            lastResult = result,
+                            strokesJson = com.lungan.noteapp.core.StrokeCodec.encode(strokes)
+                        )
+                        val file = exporter.export(fakeNote, null, Exporter.Format.PDF)
                         context.startActivity(
                             exporter.shareIntent(file, Exporter.Format.PDF.mime)
                         )
@@ -157,14 +178,14 @@ fun NoteEditorScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // Operation palette
+            // Operation palette — chips now insert LaTeX into the math field
             LazyRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(mathOps) { op ->
                     AssistChip(
-                        onClick = { /* insertion left to future keyboard IME */ },
+                        onClick = { vm.insertAtCursor(op.latex) },
                         label = { Text(op.label, style = HandwrittenBody, color = op.color) },
                         colors = AssistChipDefaults.assistChipColors(
                             containerColor = Paper,
@@ -174,8 +195,6 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Stylus drawing surface — recreated when the loaded note changes.
-            // Pen settings are applied live via the AndroidView update callback.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -211,23 +230,38 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Recognized text + result preview
+            // Editable math text field — cursor-aware, chips insert at cursor,
+            // handwriting recognition appends here too.
+            OutlinedTextField(
+                value = mathTextValue,
+                onValueChange = { vm.setMathText(it) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                label = { Text("Math text", style = HandwrittenBody) },
+                placeholder = { Text("Write with the stylus or tap an op chip…", style = HandwrittenBody) },
+                textStyle = HandwrittenBody.copy(fontWeight = FontWeight.Medium),
+                minLines = 2,
+                maxLines = 4
+            )
+
+            // Rendered preview + result
             Card(
                 modifier = Modifier.fillMaxWidth().padding(8.dp),
                 colors = CardDefaults.cardColors(containerColor = Paper.copy(alpha = 0.6f))
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text("Recognized", style = HandwrittenBody, color = Ink.copy(alpha = 0.6f))
+                    Text("Rendered", style = HandwrittenBody, color = Ink.copy(alpha = 0.6f))
                     if (rawText.isBlank()) {
                         Text(
-                            "Write something with the stylus…",
+                            "Nothing to render yet…",
                             style = HandwrittenBody,
                             color = Ink.copy(alpha = 0.4f)
                         )
                     } else {
                         MathRenderer(
                             text = rawText,
-                            modifier = Modifier.fillMaxWidth().height(80.dp)
+                            modifier = Modifier.fillMaxWidth().height(72.dp)
                         )
                     }
                     Spacer(Modifier.height(4.dp))

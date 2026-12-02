@@ -1,11 +1,13 @@
 package com.lungan.noteapp.core
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -18,12 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lungan.noteapp.ui.theme.Paper
+import kotlin.math.hypot
+import kotlin.math.sin
 
-/**
- * Pressure + tilt + side-button aware stylus canvas. Honours user settings from
- * [PenSettingsRepository] (palm rejection, hover cursor, pressure multiplier,
- * tilt toggle, side-button eraser, gesture exclusion).
- */
 class PressureCanvasView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
@@ -31,12 +30,29 @@ class PressureCanvasView @JvmOverloads constructor(
 
     private val strokes = mutableListOf<Stroke>()
     private var currentStroke: Stroke? = null
+    /**
+     * Predicted points extrapolated from the last two real points. Drawn faded
+     * so ink appears to arrive one frame earlier — reduces perceived latency on
+     * 144Hz displays like the Xiaomi Pad 8. Discarded on the next real sample.
+     */
+    private val predictedPoints = mutableListOf<Point>()
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         color = Color.parseColor("#1F2933")
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.parseColor("#1F2933")
+    }
+    private val predictedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.parseColor("#1F2933")
+        alpha = 90
     }
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -74,14 +90,12 @@ class PressureCanvasView @JvmOverloads constructor(
     var gestureExclusionEnabled: Boolean = true
     var minPenWidthPx: Float = 2f
     var maxPenWidthPx: Float = 18f
+    var predictedInkEnabled: Boolean = true
     var onStrokesChanged: ((List<Stroke>) -> Unit)? = null
 
-    // Hover state
     private var hoverX: Float = Float.NaN
     private var hoverY: Float = Float.NaN
     private var hoverRadius: Float = 12f
-
-    // Eraser state
     private var eraserActive: Boolean = false
     private val eraserRadiusPx: Float = 28f * resources.displayMetrics.density
 
@@ -89,18 +103,18 @@ class PressureCanvasView @JvmOverloads constructor(
         strokes.clear()
         strokes.addAll(initial)
         currentStroke = null
+        predictedPoints.clear()
         invalidate()
     }
 
     fun clear() {
         strokes.clear()
         currentStroke = null
+        predictedPoints.clear()
         invalidate()
         onStrokesChanged?.invoke(emptyList())
     }
 
-    // Request system to NOT intercept back-gestures inside our canvas so the
-    // user can draw to the very edge of the screen without leaving the app.
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         applyGestureExclusion()
@@ -114,7 +128,6 @@ class PressureCanvasView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        // Palm rejection: while a stylus is in use, only stylus events accepted.
         if (palmRejection) {
             val tool = event.getToolType(0)
             if (tool != MotionEvent.TOOL_TYPE_STYLUS &&
@@ -123,7 +136,6 @@ class PressureCanvasView @JvmOverloads constructor(
             }
         }
 
-        // Detect side-button press → temporary eraser mode (if user has it enabled)
         val buttonState = event.buttonState
         val sideButtonHeld =
             (buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 ||
@@ -132,6 +144,7 @@ class PressureCanvasView @JvmOverloads constructor(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                predictedPoints.clear()
                 val x = event.x
                 val y = event.y
                 val t = System.currentTimeMillis()
@@ -173,6 +186,9 @@ class PressureCanvasView @JvmOverloads constructor(
                         points = s.points + added,
                         widthPx = pressureToWidth(added.last().pressure, added.last().tiltRad)
                     )
+                    // Drop previously-predicted points; we'll recompute them.
+                    predictedPoints.clear()
+                    updatePredictedPoints()
                 } else if (eraserActive) {
                     val n = event.historySize
                     for (i in 0 until n) eraseAt(event.getHistoricalX(i), event.getHistoricalY(i))
@@ -180,6 +196,7 @@ class PressureCanvasView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                predictedPoints.clear()
                 if (eraserActive) {
                     onStrokesChanged?.invoke(strokes.toList())
                 } else {
@@ -250,21 +267,62 @@ class PressureCanvasView @JvmOverloads constructor(
         }.getOrDefault(0f)
     } else 0f
 
+    /**
+     * Extrapolate 2 future points from the last two real samples so the ink
+     * visually "leads" the actual pen position by ~16 ms. On Android 14+ the
+     * platform may also supply MotionEvent.FLAG_PREDICTED samples in the
+     * history; we treat them the same way (added then discarded on the next
+     * real ACTION_MOVE).
+     */
+    private fun updatePredictedPoints() {
+        if (!predictedInkEnabled) return
+        val s = currentStroke ?: return
+        if (s.points.size < 2) return
+        val p1 = s.points[s.points.size - 2]
+        val p2 = s.points.last()
+        val dx = p2.x - p1.x
+        val dy = p2.y - p1.y
+        val speed = hypot(dx.toDouble(), dy.toDouble())
+        if (speed < 1.0) return
+        val count = 2
+        for (i in 1..count) {
+            predictedPoints.add(Point(
+                p2.x + dx * i,
+                p2.y + dy * i,
+                System.currentTimeMillis() + i * 8L,
+                p2.pressure,
+                p2.tiltRad,
+                p2.orientationRad
+            ))
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        drawPaper(canvas)
+        drawPaper(canvas, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
         strokes.forEach { drawStroke(canvas, it) }
         currentStroke?.let { drawStroke(canvas, it) }
+        drawPredicted(canvas)
         if (showHoverCursor && !hoverX.isNaN() && !hoverY.isNaN()) {
             val paint = if (eraserActive) eraserCursorPaint else hoverPaint
             canvas.drawCircle(hoverX, hoverY, hoverRadius, paint)
         }
     }
 
-    private fun drawPaper(canvas: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val density = resources.displayMetrics.density
+    private fun drawPredicted(canvas: Canvas) {
+        if (predictedPoints.isEmpty()) return
+        val s = currentStroke ?: return
+        if (s.points.isEmpty()) return
+        val last = s.points.last()
+        predictedPaint.color = s.colorArgb.toInt()
+        predictedPaint.strokeWidth = s.widthPx
+        val path = Path()
+        path.moveTo(last.x, last.y)
+        predictedPoints.forEach { path.lineTo(it.x, it.y) }
+        canvas.drawPath(path, predictedPaint)
+    }
+
+    private fun drawPaper(canvas: Canvas, w: Float, h: Float, density: Float) {
         val step = 48f * density
         when (paperStyle) {
             "RULED" -> {
@@ -298,8 +356,53 @@ class PressureCanvasView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Render a stroke. If the pen reported tilt or orientation, draw a
+     * calligraphic brush — each sample becomes a rotated ellipse whose major
+     * axis runs along the pen's azimuth and whose minor axis is the pressure-
+     * based width. Overlapping ellipses form a continuous ink trail with
+     * proper calligraphic variation. Falls back to a smooth quadratic path
+     * when no tilt data is available.
+     */
     private fun drawStroke(canvas: Canvas, stroke: Stroke) {
         if (stroke.points.isEmpty()) return
+        val hasTiltData = stroke.points.any { it.tiltRad > 0.01f || it.orientationRad != 0f }
+        if (hasTiltData && tiltEnabled) {
+            drawCalligraphicStroke(canvas, stroke)
+        } else {
+            drawPlainStroke(canvas, stroke)
+        }
+    }
+
+    private fun drawCalligraphicStroke(canvas: Canvas, stroke: Stroke) {
+        fillPaint.color = stroke.colorArgb.toInt()
+        fillPaint.alpha = 235
+        for (p in stroke.points) {
+            val minor = stroke.widthPx / 2f
+            val tiltSin = sin(p.tiltRad.toDouble()).toFloat()
+            val major = minor * (1f + tiltSin * 2.5f)
+            val angleDeg = Math.toDegrees(p.orientationRad.toDouble()).toFloat()
+            val rect = RectF(-major, -minor, major, minor)
+            canvas.save()
+            canvas.translate(p.x, p.y)
+            canvas.rotate(angleDeg)
+            canvas.drawOval(rect, fillPaint)
+            canvas.restore()
+        }
+        // Connect sparse samples so the trail stays continuous
+        if (stroke.points.size >= 2) {
+            strokePaint.color = stroke.colorArgb.toInt()
+            strokePaint.strokeWidth = stroke.widthPx * 0.6f
+            val path = Path()
+            path.moveTo(stroke.points[0].x, stroke.points[0].y)
+            for (i in 1 until stroke.points.size) {
+                path.lineTo(stroke.points[i].x, stroke.points[i].y)
+            }
+            canvas.drawPath(path, strokePaint)
+        }
+    }
+
+    private fun drawPlainStroke(canvas: Canvas, stroke: Stroke) {
         strokePaint.color = stroke.colorArgb.toInt()
         strokePaint.strokeWidth = stroke.widthPx
         if (stroke.points.size < 2) {
@@ -318,6 +421,118 @@ class PressureCanvasView @JvmOverloads constructor(
         val last = stroke.points.last()
         path.lineTo(last.x, last.y)
         canvas.drawPath(path, strokePaint)
+    }
+
+    /**
+     * Rasterise the current canvas to a Bitmap. Used by PNG export.
+     */
+    fun captureBitmap(): Bitmap {
+        val w = if (width > 0) width else 1080
+        val h = if (height > 0) height else 1500
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.parseColor("#FAF6F0"))
+        drawPaper(canvas, w.toFloat(), h.toFloat(), resources.displayMetrics.density)
+        strokes.forEach { drawStroke(canvas, it) }
+        currentStroke?.let { drawStroke(canvas, it) }
+        return bitmap
+    }
+
+    companion object {
+        /**
+         * Render a stroke list to a Bitmap without instantiating a View.
+         * Used by Exporter for headless PNG generation.
+         */
+        fun renderStrokesToBitmap(
+            strokes: List<Stroke>,
+            paperStyle: String,
+            widthPx: Int,
+            heightPx: Int,
+            density: Float
+        ): Bitmap {
+            val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_888B)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(Color.parseColor("#FAF6F0"))
+            // Reuse static helpers
+            val tmpLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 1f
+                color = Color.parseColor("#E7DDC9")
+            }
+            val tmpMarginPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 1.5f
+                color = Color.parseColor("#E07A3C")
+            }
+            val tmpDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#D8CDB6"); style = Paint.Style.FILL
+            }
+            val step = 48f * density
+            val w = widthPx.toFloat(); val h = heightPx.toFloat()
+            when (paperStyle) {
+                "RULED" -> {
+                    var y = step
+                    while (y < h) { canvas.drawLine(0f, y, w, y, tmpLinePaint); y += step }
+                    canvas.drawLine(64f * density, 0f, 64f * density, h, tmpMarginPaint)
+                }
+                "GRID" -> {
+                    var x = 0f
+                    while (x < w) { canvas.drawLine(x, 0f, x, h, tmpLinePaint); x += step }
+                    var y = 0f
+                    while (y < h) { canvas.drawLine(0f, y, w, y, tmpLinePaint); y += step }
+                }
+                "DOTTED" -> {
+                    var y = step / 2f
+                    while (y < h) {
+                        var x = step / 2f
+                        while (x < w) { canvas.drawCircle(x, y, 1.6f, tmpDotPaint); x += step }
+                        y += step
+                    }
+                }
+            }
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+            }
+            for (stroke in strokes) {
+                if (stroke.points.isEmpty()) continue
+                val hasTilt = stroke.points.any { it.tiltRad > 0.01f || it.orientationRad != 0f }
+                if (hasTilt) {
+                    fillPaint.color = stroke.colorArgb.toInt()
+                    fillPaint.alpha = 235
+                    for (p in stroke.points) {
+                        val minor = stroke.widthPx / 2f
+                        val tiltSin = sin(p.tiltRad.toDouble()).toFloat()
+                        val major = minor * (1f + tiltSin * 2.5f)
+                        val angleDeg = Math.toDegrees(p.orientationRad.toDouble()).toFloat()
+                        val rect = RectF(-major, -minor, major, minor)
+                        canvas.save()
+                        canvas.translate(p.x, p.y)
+                        canvas.rotate(angleDeg)
+                        canvas.drawOval(rect, fillPaint)
+                        canvas.restore()
+                    }
+                } else {
+                    strokePaint.color = stroke.colorArgb.toInt()
+                    strokePaint.strokeWidth = stroke.widthPx
+                    val path = Path()
+                    path.moveTo(stroke.points[0].x, stroke.points[0].y)
+                    for (i in 1 until stroke.points.size - 1) {
+                        val p0 = stroke.points[i]
+                        val p1 = stroke.points[i + 1]
+                        val midX = (p0.x + p1.x) / 2f
+                        val midY = (p0.y + p1.y) / 2f
+                        path.quadTo(p0.x, p0.y, midX, midY)
+                    }
+                    val last = stroke.points.last()
+                    path.lineTo(last.x, last.y)
+                    canvas.drawPath(path, strokePaint)
+                }
+            }
+            return bitmap
+        }
     }
 }
 
@@ -353,7 +568,6 @@ fun PressureStylusCanvas(
     }
 }
 
-/** Bulk-apply all settings to the view in one call (avoids 8 invalidations). */
 private fun PressureCanvasView.applySettings(s: PenSettings) {
     palmRejection = s.palmRejection
     showHoverCursor = s.showHoverCursor
@@ -363,6 +577,5 @@ private fun PressureCanvasView.applySettings(s: PenSettings) {
     gestureExclusionEnabled = s.systemGestureExclusion
     minPenWidthPx = s.minPenWidthPx
     maxPenWidthPx = s.maxPenWidthPx
-    // Re-apply gesture exclusion rect since the flag may have changed
     requestLayout()
 }
