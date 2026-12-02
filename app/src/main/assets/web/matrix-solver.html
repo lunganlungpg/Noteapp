@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matrix Solver</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@400;700&family=Patrick+Hand&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="matrix-solver.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/12.4.2/math.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/numeric/1.2.6/numeric.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+</head>
+<body>
+
+<header>
+  <h1>Matrix <span class="accent">Solver</span></h1>
+  <p>Linear algebra, handwritten.</p>
+</header>
+
+<div class="container">
+
+  <div class="category-tabs">
+    <button class="cat-tab active" data-cat="basic">Basic &amp; Binary</button>
+    <button class="cat-tab" data-cat="single">Properties &amp; Transform</button>
+    <button class="cat-tab" data-cat="spectral">Spectral &amp; Decomposition</button>
+  </div>
+
+  <div class="matrix-panels">
+    <div class="matrix-panel" id="panelA">
+      <h3>Matrix A <span class="badge">input</span></h3>
+      <div class="dim-row">
+        <div class="dim-control">
+          <label>Rows</label>
+          <div class="stepper">
+            <button onclick="stepDim('A','rows',-1)">−</button>
+            <span class="val" id="rowsA-val">3</span>
+            <button onclick="stepDim('A','rows',1)">+</button>
+          </div>
+        </div>
+        <div class="dim-control">
+          <label>Cols</label>
+          <div class="stepper">
+            <button onclick="stepDim('A','cols',-1)">−</button>
+            <span class="val" id="colsA-val">3</span>
+            <button onclick="stepDim('A','cols',1)">+</button>
+          </div>
+        </div>
+      </div>
+      <div class="matrix-grid" id="gridA"></div>
+      <div class="preset-row">
+        <button class="preset-btn" onclick="preset('A','identity')">Identity</button>
+        <button class="preset-btn" onclick="preset('A','zero')">Zero</button>
+        <button class="preset-btn" onclick="preset('A','random')">Random</button>
+        <button class="preset-btn" onclick="preset('A','clear')">Clear</button>
+      </div>
+      <div class="paste-area">
+        <textarea id="pasteA" placeholder="Paste CSV/Excel (tab or comma separated)…"></textarea>
+        <button class="paste-btn" onclick="pasteCSV('A')">Paste into A</button>
+      </div>
+    </div>
+
+    <div class="matrix-panel hidden" id="panelB">
+      <h3>Matrix B <span class="badge">input</span></h3>
+      <div class="dim-row">
+        <div class="dim-control">
+          <label>Rows</label>
+          <div class="stepper">
+            <button onclick="stepDim('B','rows',-1)">−</button>
+            <span class="val" id="rowsB-val">3</span>
+            <button onclick="stepDim('B','rows',1)">+</button>
+          </div>
+        </div>
+        <div class="dim-control">
+          <label>Cols</label>
+          <div class="stepper">
+            <button onclick="stepDim('B','cols',-1)">−</button>
+            <span class="val" id="colsB-val">3</span>
+            <button onclick="stepDim('B','cols',1)">+</button>
+          </div>
+        </div>
+      </div>
+      <div class="matrix-grid" id="gridB"></div>
+      <div class="preset-row">
+        <button class="preset-btn" onclick="preset('B','identity')">Identity</button>
+        <button class="preset-btn" onclick="preset('B','zero')">Zero</button>
+        <button class="preset-btn" onclick="preset('B','random')">Random</button>
+        <button class="preset-btn" onclick="preset('B','clear')">Clear</button>
+        <button class="preset-btn swap" onclick="swapAB()">Swap A ↔ B</button>
+      </div>
+      <div class="paste-area">
+        <textarea id="pasteB" placeholder="Paste CSV/Excel (tab or comma separated)…"></textarea>
+        <button class="paste-btn" onclick="pasteCSV('B')">Paste into B</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ops-section">
+    <h3 id="ops-title">Basic &amp; Binary Operations</h3>
+    <div class="ops-grid" id="ops-grid"></div>
+  </div>
+
+  <div class="result-section">
+    <h3>Result</h3>
+    <div class="result-toolbar">
+      <div class="format-toggle">
+        <button class="active" onclick="setFormat('decimal')">Decimal</button>
+        <button onclick="setFormat('fraction')">Fraction</button>
+      </div>
+      <div class="precision-control" id="prec-control">
+        <label>dp:</label>
+        <select id="precision" onchange="rerenderResult()">
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4" selected>4</option>
+          <option value="6">6</option>
+        </select>
+      </div>
+      <button class="copy-btn" onclick="copyResult('csv')">Copy CSV</button>
+      <button class="copy-btn" onclick="copyResult('latex')" style="background:var(--accent);border-color:var(--accent);">Copy LaTeX</button>
+      <button class="send-btn" onclick="sendToA()">→ Matrix A</button>
+    </div>
+    <div class="result-display" id="resultDisplay">
+      <span style="color:var(--ink-faint);font-size:1.1rem;">Select an operation to compute a result…</span>
+    </div>
+    <div id="errorBox"></div>
+  </div>
+
+  <details class="formula-section">
+    <summary>▼ Formula &amp; Intermediate Steps</summary>
+    <div class="formula-body" id="formulaBody">
+      Select an operation to see the formula and computation details.
+    </div>
+  </details>
+
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="matrix-solver.js"></script>
+</body>
+</html>
