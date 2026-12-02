@@ -7,9 +7,17 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
-    <uses-feature
-        android:name="android.hardware.touchscreen"
-        android:required="true" />
+    <!-- Capabilities. Stylus is required (Focus Pen Pro / S Pen / etc.);
+         faketouch optional so the app still installs on devices without one. -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen.multitouch" android:required="true" />
+    <uses-feature android:name="android.hardware.faketouch" android:required="false" />
+
+    <!-- Modern Android tablets: opt into large-screen support and resizing. -->
+    <supports-screens
+        android:largeScreens="true"
+        android:xlargeScreens="true"
+        android:resizeable="true" />
 
     <application
         android:name=".NoteApp"
@@ -26,6 +34,8 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Noteapp">
             <intent-filter>
