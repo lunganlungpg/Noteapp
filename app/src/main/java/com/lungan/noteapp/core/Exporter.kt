@@ -105,7 +105,7 @@ class Exporter(private val context: Context) {
         out.writeText(
             buildString {
                 appendLine("# ${note.title}")
-                notebook?.let { appendLine("_*Notebook: ${it.name}*_") } }
+                notebook?.let { appendLine("_*Notebook: ${it.name}*_") }
                 appendLine()
                 if (note.mathText.isNotBlank()) {
                     appendLine(note.mathText)
