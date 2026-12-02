@@ -1,5 +1,7 @@
 package com.lungan.noteapp.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,18 +11,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditOff
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
@@ -44,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,6 +61,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +70,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lungan.noteapp.core.CloudExporter
 import com.lungan.noteapp.core.Exporter
 import com.lungan.noteapp.core.FontCatalog
@@ -68,8 +80,11 @@ import com.lungan.noteapp.core.GithubTokenStore
 import com.lungan.noteapp.core.MathRenderer
 import com.lungan.noteapp.core.PenSettings
 import com.lungan.noteapp.core.PenSettingsRepository
+import com.lungan.noteapp.core.PressureCanvasView
 import com.lungan.noteapp.core.PressureStylusCanvas
 import com.lungan.noteapp.core.StrokeCodec
+import com.lungan.noteapp.core.StylusShortcutAction
+import com.lungan.noteapp.core.SystemStylusBridge
 import com.lungan.noteapp.data.NoteEntity
 import com.lungan.noteapp.ui.state.NoteEditorViewModel
 import com.lungan.noteapp.ui.theme.AccentBlue
@@ -131,6 +146,10 @@ fun NoteEditorScreen(
 
     val penSettingsRepo = remember { PenSettingsRepository(context) }
     val penSettings by penSettingsRepo.settings.collectAsState(initial = PenSettings())
+    val systemPenState by penSettingsRepo.systemPenState.collectAsState(
+        initial = SystemStylusBridge.readSnapshot(context)
+    )
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     // Resolve the chosen handwritten font for the math text field
     val mathFontFamily = remember(penSettings.handwrittenFont) {
@@ -146,6 +165,76 @@ fun NoteEditorScreen(
     var showGistDialog by remember { mutableStateOf(false) }
     var gistStatus by remember { mutableStateOf<String?>(null) }
     var gistUploading by remember { mutableStateOf(false) }
+
+    var eraserMode by remember { mutableStateOf(false) }
+    val inkPalette = remember { listOf(Ink, AccentBlue, AccentRed, AccentGreen, AccentOrange) }
+    var colorIndex by remember { mutableStateOf(0) }
+    val activePenColor = inkPalette[colorIndex]
+    var canvasViewRef by remember { mutableStateOf<PressureCanvasView?>(null) }
+    var lastHandledKeySig by remember { mutableStateOf<Triple<Int, Int, Long>?>(null) }
+
+    fun dispatchStylusAction(action: StylusShortcutAction) {
+        when (action) {
+            StylusShortcutAction.TOGGLE_ERASER -> {
+                eraserMode = !eraserMode
+                if (eraserMode) vm.setTextMode(false)
+            }
+            StylusShortcutAction.CYCLE_COLOR -> {
+                colorIndex = (colorIndex + 1) % inkPalette.size
+                eraserMode = false
+            }
+            StylusShortcutAction.TOGGLE_TEXT_MODE -> {
+                val next = !isTextMode
+                vm.setTextMode(next)
+                if (next) eraserMode = false
+            }
+            StylusShortcutAction.INCREASE_STROKE_WIDTH -> {
+                val nextMax = (penSettings.maxPenWidthPx + 3f)
+                    .coerceIn(maxOf(5f, penSettings.minPenWidthPx + 2f), 40f)
+                scope.launch { penSettingsRepo.setMaxPenWidth(nextMax) }
+            }
+            StylusShortcutAction.DECREASE_STROKE_WIDTH -> {
+                val nextMax = (penSettings.maxPenWidthPx - 3f)
+                    .coerceIn(maxOf(5f, penSettings.minPenWidthPx + 2f), 40f)
+                scope.launch { penSettingsRepo.setMaxPenWidth(nextMax) }
+            }
+            StylusShortcutAction.UNDO_STROKE -> {
+                canvasViewRef?.undoLastStroke()
+            }
+        }
+    }
+
+    fun handleStylusKeyEvent(native: android.view.KeyEvent): Boolean {
+        val sig = Triple(native.keyCode, native.action, native.eventTime)
+        if (sig == lastHandledKeySig) return true
+        val resolution = SystemStylusBridge.resolveKeyAction(
+            keyCode = native.keyCode,
+            event = native,
+            systemState = systemPenState,
+            settings = penSettings
+        )
+        if (resolution.consumed) {
+            lastHandledKeySig = sig
+            resolution.action?.let { dispatchStylusAction(it) }
+            return true
+        }
+        return false
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> scope.launch { SystemStylusBridge.setStylusBoostMode(true) }
+                Lifecycle.Event.ON_STOP -> scope.launch { SystemStylusBridge.setStylusBoostMode(false) }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            scope.launch { SystemStylusBridge.setStylusBoostMode(false) }
+        }
+    }
 
     LaunchedEffect(penSettings.handwritingModel) {
         vm.setHandwritingLanguage(penSettings.handwritingModel)
@@ -225,28 +314,66 @@ fun NoteEditorScreen(
             )
         }
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // Tool mode selector: Ink vs Text (Scribble)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .onPreviewKeyEvent { keyEvent ->
+                    handleStylusKeyEvent(keyEvent.nativeKeyEvent)
+                }
+        ) {
+            // Tool mode selector: Ink vs Text (Scribble) vs Eraser + Ink color
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
-                    selected = !isTextMode,
-                    onClick = { vm.setTextMode(false) },
+                    selected = !isTextMode && !eraserMode,
+                    onClick = {
+                        eraserMode = false
+                        vm.setTextMode(false)
+                    },
                     label = { Text("Ink", style = HandwrittenBody) },
                     leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) }
                 )
                 FilterChip(
-                    selected = isTextMode,
-                    onClick = { vm.setTextMode(true) },
+                    selected = isTextMode && !eraserMode,
+                    onClick = {
+                        eraserMode = false
+                        vm.setTextMode(true)
+                    },
                     label = { Text("Text", style = HandwrittenBody) },
                     leadingIcon = { Icon(Icons.Filled.TextFields, contentDescription = null) }
                 )
-                if (isTextMode) {
+                FilterChip(
+                    selected = eraserMode,
+                    onClick = {
+                        eraserMode = !eraserMode
+                        if (eraserMode) vm.setTextMode(false)
+                    },
+                    label = { Text("Eraser", style = HandwrittenBody) },
+                    leadingIcon = { Icon(Icons.Filled.EditOff, contentDescription = null) }
+                )
+                AssistChip(
+                    onClick = {
+                        colorIndex = (colorIndex + 1) % inkPalette.size
+                        eraserMode = false
+                    },
+                    label = { Text("Color", style = HandwrittenBody) },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(activePenColor)
+                                .border(1.dp, Ink.copy(alpha = 0.4f), CircleShape)
+                        )
+                    }
+                )
+                if (isTextMode && !eraserMode) {
                     Text(
-                        "Write on the canvas — recognized text appears in the field below",
+                        "Write to insert",
                         style = HandwrittenBody.copy(fontSize = 13.sp, color = Ink.copy(alpha = 0.5f))
                     )
                 }
@@ -280,9 +407,14 @@ fun NoteEditorScreen(
                         reloadKey = Triple(noteId, currentPageIndex, loadedVersion),
                         settings = penSettings,
                         paperStyle = paperStyle,
+                        penColor = activePenColor,
                         textMode = isTextMode,
                         onStrokesChanged = { vm.onStrokesChanged(it) },
-                        onTextStroke = { vm.onTextStroke(it) }
+                        onTextStroke = { vm.onTextStroke(it) },
+                        systemPenState = systemPenState,
+                        eraserMode = eraserMode,
+                        onStylusKeyEvent = { handleStylusKeyEvent(it) },
+                        onCanvasViewReady = { canvasViewRef = it }
                     )
                 }
                 Row(
@@ -291,6 +423,9 @@ fun NoteEditorScreen(
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    IconButton(onClick = { canvasViewRef?.undoLastStroke() }) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, "Undo")
+                    }
                     IconButton(onClick = { vm.clearCanvas() }) {
                         Icon(Icons.Filled.Clear, "Clear")
                     }

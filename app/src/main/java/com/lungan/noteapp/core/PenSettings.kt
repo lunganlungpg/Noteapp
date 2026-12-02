@@ -1,7 +1,6 @@
 package com.lungan.noteapp.core
 
 import android.content.Context
-import android.provider.Settings
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -11,7 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 
 private val Context.penSettingsStore: DataStore<Preferences> by preferencesDataStore(
     name = "pen_settings"
@@ -34,7 +33,9 @@ data class PenSettings(
     val handwrittenFont: String = "cursive",
     val strokeSmoothing: Float = 0.5f,
     val beautifyEnabled: Boolean = true,
-    val textModeTimeoutMs: Long = 800L
+    val textModeTimeoutMs: Long = 800L,
+    // System pen sync (Mi Canvas / HyperOS stylus settings & boost)
+    val followSystemPenSettings: Boolean = true
 )
 
 class PenSettingsRepository(private val context: Context) {
@@ -53,17 +54,43 @@ class PenSettingsRepository(private val context: Context) {
         val STROKE_SMOOTHING = floatPreferencesKey("stroke_smoothing")
         val BEAUTIFY_ENABLED = booleanPreferencesKey("beautify_enabled")
         val TEXT_MODE_TIMEOUT = longPreferencesKey("text_mode_timeout")
+        val FOLLOW_SYSTEM_PEN = booleanPreferencesKey("follow_system_pen_settings")
     }
 
-    val settings: Flow<PenSettings> = context.penSettingsStore.data.map { p ->
-        val systemShowTouches = readSystemShowTouches()
-        val systemPalmTouch = readSystemPalmTouchOff()
+    /** Live stream of OS/Xiaomi stylus settings and hardware capabilities. */
+    val systemPenState: Flow<SystemPenState> =
+        SystemStylusBridge.observeSystemPenState(context)
+
+    val settings: Flow<PenSettings> = combine(
+        context.penSettingsStore.data,
+        systemPenState
+    ) { p, sys ->
+        val followSystem = p[Keys.FOLLOW_SYSTEM_PEN] ?: true
+        val systemHover = sys.effectiveHoverPreview ?: sys.systemShowTouches
+        val systemSideButtonDefault = if (sys.isXiaomiStylusEnvironment) {
+            (sys.doubleClickStatus != 0) || (sys.pinchStatus in 1..4) || !sys.doubleClickConfigured
+        } else {
+            true
+        }
+
         PenSettings(
-            palmRejection = p[Keys.PALM_REJECTION] ?: systemPalmTouch ?: true,
-            showHoverCursor = p[Keys.SHOW_HOVER] ?: systemShowTouches,
+            palmRejection = if (followSystem && sys.systemPalmTouchOff != null) {
+                p[Keys.PALM_REJECTION] ?: sys.systemPalmTouchOff
+            } else {
+                p[Keys.PALM_REJECTION] ?: sys.systemPalmTouchOff ?: true
+            },
+            showHoverCursor = if (followSystem) {
+                p[Keys.SHOW_HOVER] ?: systemHover
+            } else {
+                p[Keys.SHOW_HOVER] ?: sys.systemShowTouches
+            },
             pressureMultiplier = p[Keys.PRESSURE_MULT] ?: 1.0f,
             tiltEnabled = p[Keys.TILT_ENABLED] ?: true,
-            sideButtonEraser = p[Keys.SIDE_BUTTON_ERASER] ?: true,
+            sideButtonEraser = if (followSystem) {
+                p[Keys.SIDE_BUTTON_ERASER] ?: systemSideButtonDefault
+            } else {
+                p[Keys.SIDE_BUTTON_ERASER] ?: true
+            },
             systemGestureExclusion = p[Keys.GESTURE_EXCLUSION] ?: true,
             minPenWidthPx = p[Keys.MIN_PEN_WIDTH] ?: 2f,
             maxPenWidthPx = p[Keys.MAX_PEN_WIDTH] ?: 18f,
@@ -71,7 +98,8 @@ class PenSettingsRepository(private val context: Context) {
             handwrittenFont = p[Keys.HANDWRITTEN_FONT] ?: "cursive",
             strokeSmoothing = p[Keys.STROKE_SMOOTHING] ?: 0.5f,
             beautifyEnabled = p[Keys.BEAUTIFY_ENABLED] ?: true,
-            textModeTimeoutMs = p[Keys.TEXT_MODE_TIMEOUT] ?: 800L
+            textModeTimeoutMs = p[Keys.TEXT_MODE_TIMEOUT] ?: 800L,
+            followSystemPenSettings = followSystem
         )
     }
 
@@ -94,30 +122,23 @@ class PenSettingsRepository(private val context: Context) {
     suspend fun setTextModeTimeout(v: Long) =
         update(Keys.TEXT_MODE_TIMEOUT, v.coerceIn(200L, 3000L))
 
-    private suspend fun <T> update(key: Preferences.Key<T>, value: T) {
-        context.penSettingsStore.edit { it[key] = value }
-    }
-
-    private fun readSystemShowTouches(): Boolean = try {
-        Settings.System.getInt(context.contentResolver, "show_touches", 0) != 0
-    } catch (e: Exception) { false }
-
-    private fun readSystemPalmTouchOff(): Boolean? {
-        val keys = listOf(
-            "miui_palm_touch", "palm_touch", "status_bar_palm_touch", "pen_palm_rejection"
-        )
-        for (k in keys) {
-            val v = try {
-                Settings.System.getString(context.contentResolver, k)
-            } catch (e: Exception) { null }
-            if (v != null) {
-                return when (v.lowercase()) {
-                    "0", "false", "off" -> true
-                    "1", "true", "on"  -> false
-                    else -> null
-                }
+    /**
+     * Enables or disables syncing stylus defaults from the OS. When enabled, clears
+     * local overrides for hover cursor, side-button eraser, and palm rejection so live
+     * system changes take effect immediately.
+     */
+    suspend fun setFollowSystemPenSettings(v: Boolean) {
+        context.penSettingsStore.edit { prefs ->
+            prefs[Keys.FOLLOW_SYSTEM_PEN] = v
+            if (v) {
+                prefs.remove(Keys.SHOW_HOVER)
+                prefs.remove(Keys.SIDE_BUTTON_ERASER)
+                prefs.remove(Keys.PALM_REJECTION)
             }
         }
-        return null
+    }
+
+    private suspend fun <T> update(key: Preferences.Key<T>, value: T) {
+        context.penSettingsStore.edit { it[key] = value }
     }
 }

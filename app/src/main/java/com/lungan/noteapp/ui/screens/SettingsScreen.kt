@@ -45,6 +45,8 @@ import com.lungan.noteapp.core.FontCatalog
 import com.lungan.noteapp.core.InputDeviceUtil
 import com.lungan.noteapp.core.PenSettings
 import com.lungan.noteapp.core.PenSettingsRepository
+import com.lungan.noteapp.core.SystemPenState
+import com.lungan.noteapp.core.SystemStylusBridge
 import com.lungan.noteapp.ui.theme.HandwrittenBody
 import com.lungan.noteapp.ui.theme.HandwrittenTitle
 import com.lungan.noteapp.ui.theme.Paper
@@ -74,8 +76,11 @@ fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val repo = remember { PenSettingsRepository(context) }
     val settings by repo.settings.collectAsState(initial = PenSettings())
+    val systemPenState by repo.systemPenState.collectAsState(
+        initial = SystemStylusBridge.readSnapshot(context)
+    )
     val scope = rememberCoroutineScope()
-    val caps = remember { InputDeviceUtil.capabilities() }
+    val caps = remember(systemPenState) { InputDeviceUtil.capabilities(context) }
     val availableFonts = remember { FontCatalog.availableEntries(context) }
 
     Scaffold(
@@ -100,7 +105,17 @@ fun SettingsScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
-            item { DetectedDeviceCard(caps) }
+            item { DetectedDeviceCard(caps, systemPenState) }
+            item { SectionHeader("System pen integration") }
+            item {
+                SwitchRow(
+                    title = "Follow system pen settings",
+                    subtitle = "Sync Xiaomi Smart Pen / Android hover preview and button defaults live",
+                    checked = settings.followSystemPenSettings,
+                    onChange = { scope.launch { repo.setFollowSystemPenSettings(it) } }
+                )
+            }
+            item { SystemPenStatusCard(systemPenState) }
             item { SectionHeader("Input behaviour") }
             item {
                 SwitchRow(
@@ -223,7 +238,10 @@ fun SettingsScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun DetectedDeviceCard(caps: InputDeviceUtil.PenCapabilities) {
+private fun DetectedDeviceCard(
+    caps: InputDeviceUtil.PenCapabilities,
+    systemPenState: SystemPenState
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = Paper.copy(alpha = 0.6f))
@@ -232,11 +250,67 @@ private fun DetectedDeviceCard(caps: InputDeviceUtil.PenCapabilities) {
             Text("Detected input device", style = HandwrittenTitle, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(4.dp))
             Text("Device: ${caps.deviceName ?: "No stylus found"}", style = HandwrittenBody)
+            if (caps.xiaomiStylusGen in 1..4) {
+                Text("Xiaomi Smart Pen: Gen ${caps.xiaomiStylusGen}", style = HandwrittenBody)
+            }
             Text("Pressure: ${yesNo(caps.hasPressure)}", style = HandwrittenBody)
             Text("Tilt: ${yesNo(caps.hasTilt)}", style = HandwrittenBody)
             Text("Azimuth: ${yesNo(caps.hasOrientation)}", style = HandwrittenBody)
             Text("Side button: ${yesNo(caps.hasSideButton)}", style = HandwrittenBody)
             Text("Hover: ${yesNo(caps.hasHover)}", style = HandwrittenBody)
+            if (caps.supportsStylusGesture || caps.supportsStylusBoost || caps.hasPencilEngine) {
+                Text(
+                    "HyperOS/MIUI features: gesture=${yesNo(caps.supportsStylusGesture)}, " +
+                        "boost=${yesNo(caps.supportsStylusBoost)}, engine=${yesNo(caps.hasPencilEngine)}",
+                    style = HandwrittenBody.copy(fontSize = 14.sp)
+                )
+            }
+            systemPenState.pencilEngineVersion?.takeIf { it.isNotBlank() }?.let { ver ->
+                Text("Pencil engine version: $ver", style = HandwrittenBody.copy(fontSize = 14.sp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemPenStatusCard(sys: SystemPenState) {
+    val hoverText = when {
+        sys.effectiveHoverPreview == true -> "Enabled (system)"
+        sys.effectiveHoverPreview == false -> "Disabled (system)"
+        sys.systemShowTouches -> "Show touches enabled"
+        else -> "Not exposed by ROM"
+    }
+    val hoverDetail = if (sys.stylusHoverEnabled != null || sys.stylusBrushPreviewEnabled != null) {
+        "hover=${sys.stylusHoverEnabled?.let(::yesNo) ?: "default"}, " +
+            "brush_preview=${sys.stylusBrushPreviewEnabled?.let(::yesNo) ?: "default"}"
+    } else null
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Paper.copy(alpha = 0.45f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text("System stylus telemetry", style = HandwrittenBody, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Text("Hover preview: $hoverText", style = HandwrittenBody.copy(fontSize = 14.sp))
+            hoverDetail?.let {
+                Text("  ($it)", style = HandwrittenBody.copy(fontSize = 13.sp))
+            }
+            Text(
+                "Double-tap (key 195): ${if (sys.doubleClickConfigured) sys.doubleClickActionLabel() else "Default (${sys.doubleClickActionLabel()})"}",
+                style = HandwrittenBody.copy(fontSize = 14.sp)
+            )
+            Text(
+                "Pinch gesture (key 194): ${if (sys.pinchConfigured) sys.pinchActionLabel() else "Not set / disabled"}",
+                style = HandwrittenBody.copy(fontSize = 14.sp)
+            )
+            Text(
+                "Low-latency boost (ITouchFeature): ${if (sys.supportsStylusBoostMode) "Supported (active while editing)" else "Unavailable"}",
+                style = HandwrittenBody.copy(fontSize = 14.sp)
+            )
+            sys.aospStylusHandwritingEnabled?.let { enabled ->
+                Text("Android stylus handwriting: ${yesNo(enabled)}", style = HandwrittenBody.copy(fontSize = 14.sp))
+            }
         }
     }
 }

@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.foundation.background
@@ -99,7 +101,24 @@ class PressureCanvasView @JvmOverloads constructor(
 
     var textMode: Boolean = false
     var textModeTimeoutMs: Long = 800L
+    var eraserModeLocked: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                eraserActive = value
+                invalidate()
+            }
+        }
+    var systemPenState: SystemPenState = SystemPenState()
+    var currentSettings: PenSettings = PenSettings()
+    var onStylusKeyEvent: ((KeyEvent) -> Boolean)? = null
+    var onStylusAction: ((StylusShortcutAction) -> Unit)? = null
     var onTextStroke: ((List<Stroke>) -> Unit)? = null
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
     private val textModeHandler = Handler(Looper.getMainLooper())
     private val textModeRunnable = Runnable {
         if (textMode && transientStrokes.isNotEmpty()) {
@@ -137,12 +156,31 @@ class PressureCanvasView @JvmOverloads constructor(
         if (!textMode) onStrokesChanged?.invoke(emptyList())
     }
 
+    /** Removes the most recent transient (textMode) or committed ink stroke. */
+    fun undoLastStroke(): Boolean {
+        if (textMode && transientStrokes.isNotEmpty()) {
+            transientStrokes.removeAt(transientStrokes.lastIndex)
+            if (transientStrokes.isEmpty()) {
+                textModeHandler.removeCallbacks(textModeRunnable)
+            }
+            invalidate()
+            return true
+        }
+        if (strokes.isNotEmpty()) {
+            strokes.removeAt(strokes.lastIndex)
+            invalidate()
+            onStrokesChanged?.invoke(strokes.toList())
+            return true
+        }
+        return false
+    }
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         applyGestureExclusion()
     }
 
-    private fun applyGestureExclusion() {
+    internal fun applyGestureExclusion() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         systemGestureExclusionRects = if (gestureExclusionEnabled && width > 0 && height > 0) {
             listOf(Rect(0, 0, width, height))
@@ -162,10 +200,11 @@ class PressureCanvasView @JvmOverloads constructor(
         val sideButtonHeld =
             (buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 ||
             event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
-        eraserActive = sideButtonEraser && sideButtonHeld
+        eraserActive = eraserModeLocked || (sideButtonEraser && sideButtonHeld)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (!hasFocus()) requestFocus()
                 predictedPoints.clear()
                 if (textMode) textModeHandler.removeCallbacks(textModeRunnable)
                 val x = event.x
@@ -242,7 +281,7 @@ class PressureCanvasView @JvmOverloads constructor(
                     }
                 }
                 currentStroke = null
-                eraserActive = false
+                eraserActive = eraserModeLocked
             }
         }
         invalidate()
@@ -250,20 +289,76 @@ class PressureCanvasView @JvmOverloads constructor(
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (!showHoverCursor) return super.onGenericMotionEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
-            hoverX = event.x
-            hoverY = event.y
-            hoverRadius = if (eraserActive) eraserRadiusPx else 8f * resources.displayMetrics.density
-            invalidate()
-            return true
-        } else if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
-            hoverX = Float.NaN
-            hoverY = Float.NaN
-            invalidate()
-            return true
+        if (!showHoverCursor) {
+            if (!hoverX.isNaN() || !hoverY.isNaN()) {
+                hoverX = Float.NaN
+                hoverY = Float.NaN
+                invalidate()
+            }
+            return super.onGenericMotionEvent(event)
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_MOVE -> {
+                if (!hasFocus()) requestFocus()
+                val sideHeld =
+                    (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 ||
+                    event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
+                eraserActive = eraserModeLocked || (sideButtonEraser && sideHeld)
+                hoverX = event.x
+                hoverY = event.y
+                hoverRadius = if (eraserActive) {
+                    eraserRadiusPx
+                } else {
+                    maxOf(5f * resources.displayMetrics.density, maxPenWidthPx * 0.55f)
+                }
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                hoverX = Float.NaN
+                hoverY = Float.NaN
+                eraserActive = eraserModeLocked
+                invalidate()
+                return true
+            }
         }
         return super.onGenericMotionEvent(event)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val fromStylus = (Build.VERSION.SDK_INT >= 18 && event.isFromSource(InputDevice.SOURCE_STYLUS)) ||
+            systemPenState.xiaomiStylusGen > 0
+        if (keyCode == KeyEvent.KEYCODE_PAGE_DOWN && event.repeatCount == 0 && fromStylus) {
+            event.startTracking()
+        }
+        if (dispatchStylusKey(keyCode, event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyLongPress(keyCode: Int, event: KeyEvent): Boolean {
+        if (dispatchStylusKey(keyCode, event)) return true
+        return super.onKeyLongPress(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (dispatchStylusKey(keyCode, event)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
+    private fun dispatchStylusKey(keyCode: Int, event: KeyEvent): Boolean {
+        val handler = onStylusKeyEvent
+        if (handler != null) {
+            return handler(event)
+        }
+        val resolution = SystemStylusBridge.resolveKeyAction(
+            keyCode = keyCode,
+            event = event,
+            systemState = systemPenState,
+            settings = currentSettings
+        )
+        resolution.action?.let { onStylusAction?.invoke(it) }
+        return resolution.consumed
     }
 
     private fun eraseAt(x: Float, y: Float) {
@@ -553,7 +648,12 @@ fun PressureStylusCanvas(
     penColor: ComposeColor = ComposeColor(0xFF1F2933),
     textMode: Boolean = false,
     onStrokesChanged: (List<Stroke>) -> Unit,
-    onTextStroke: ((List<Stroke>) -> Unit)? = null
+    onTextStroke: ((List<Stroke>) -> Unit)? = null,
+    systemPenState: SystemPenState = SystemPenState(),
+    eraserMode: Boolean = false,
+    onStylusKeyEvent: ((KeyEvent) -> Boolean)? = null,
+    onStylusAction: ((StylusShortcutAction) -> Unit)? = null,
+    onCanvasViewReady: ((PressureCanvasView) -> Unit)? = null
 ) {
     Box(modifier = modifier.background(Paper)) {
         AndroidView(
@@ -563,31 +663,43 @@ fun PressureStylusCanvas(
                     this.paperStyle = paperStyle
                     this.penColorArgb = penColor.toArgb()
                     this.textMode = textMode
+                    this.eraserModeLocked = eraserMode
+                    this.systemPenState = systemPenState
                     applySettings(settings)
                     this.onStrokesChanged = onStrokesChanged
                     this.onTextStroke = onTextStroke
+                    this.onStylusKeyEvent = onStylusKeyEvent
+                    this.onStylusAction = onStylusAction
                     setStrokes(initialStrokes)
+                    onCanvasViewReady?.invoke(this)
                 }
             },
             update = { view ->
                 view.paperStyle = paperStyle
                 view.penColorArgb = penColor.toArgb()
                 view.textMode = textMode
+                view.eraserModeLocked = eraserMode
+                view.systemPenState = systemPenState
                 view.applySettings(settings)
                 view.onStrokesChanged = onStrokesChanged
                 view.onTextStroke = onTextStroke
+                view.onStylusKeyEvent = onStylusKeyEvent
+                view.onStylusAction = onStylusAction
+                onCanvasViewReady?.invoke(view)
             }
         )
     }
 }
 
 private fun PressureCanvasView.applySettings(s: PenSettings) {
+    currentSettings = s
     palmRejection = s.palmRejection
     showHoverCursor = s.showHoverCursor
     pressureMultiplier = s.pressureMultiplier
     tiltEnabled = s.tiltEnabled
     sideButtonEraser = s.sideButtonEraser
     gestureExclusionEnabled = s.systemGestureExclusion
+    applyGestureExclusion()
     minPenWidthPx = s.minPenWidthPx
     maxPenWidthPx = s.maxPenWidthPx
     beautifyEnabled = s.beautifyEnabled
