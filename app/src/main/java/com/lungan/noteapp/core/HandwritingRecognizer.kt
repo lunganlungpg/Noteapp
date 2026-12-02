@@ -13,11 +13,9 @@ import com.google.mlkit.digitalink.model.RemoteModelManager
 import kotlinx.coroutines.tasks.await
 
 /**
- * Wraps ML Kit Digital Ink Recognition.
- *
- * The handwriting model must be downloaded before recognition works. Default is
- * the English model. Call [ensureModelDownloaded] once at app start or before
- * first use. Recognition itself runs fully on-device after that.
+ * Wraps ML Kit Digital Ink Recognition and pipes the result through
+ * [HandwritingPostProcessor] so that symbols like √, ×, π get mapped to
+ * sqrt, *, pi — making the output directly usable by [ExpressionEvaluator].
  */
 class HandwritingRecognizer(context: Context) {
 
@@ -48,19 +46,19 @@ class HandwritingRecognizer(context: Context) {
             .getOrDefault(false)
 
     /**
-     * Convert a list of [Stroke]s into a recognized string.
+     * Convert a list of [Stroke]s into a recognized, post-processed string.
      * Returns "" if nothing was recognized.
      */
     suspend fun recognize(strokes: List<Stroke>): String {
         if (strokes.isEmpty()) return ""
         val ink = inkFromStrokes(strokes)
-        val context = RecognitionContext.builder()
+        val ctx = RecognitionContext.builder()
             .setPreContext("")
             .setWritingArea(WritingArea.builder(1024f, 1024f).build())
             .build()
         val result = runCatching { recognizer.recognize(ink).await() }
             .getOrNull() ?: return ""
-        return result.text.trim()
+        return HandwritingPostProcessor.process(result.text.trim())
     }
 
     private fun inkFromStrokes(strokes: List<Stroke>): Ink {

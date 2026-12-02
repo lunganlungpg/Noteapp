@@ -10,23 +10,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
 /**
- * Renders LaTeX / math expressions with KaTeX (loaded from CDN).
+ * Renders LaTeX / math expressions with KaTeX.
  *
- * For full offline support, download KaTeX 0.16.x and copy its files into
- * app/src/main/assets/katex/  (katex.min.css, katex.min.js, fonts/*)
- * Then change baseUrl below to "file:///android_asset/katex/".
+ * Loads KaTeX from the bundled assets at file:///android_asset/katex/ if
+ * present (created by tools/setup_assets.sh), and transparently falls back
+ * to the jsDelivr CDN if the bundled assets are missing.
  */
-private const val KATEX_CDN_CSS =
-    "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
-private const val KATEX_CDN_JS =
-    "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
-private const val KATEX_AUTO_RENDER_JS =
-    "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+private const val KATEX_VERSION = "0.16.11"
+private const val ASSET_BASE = "file:///android_asset/katex/"
+private const val CDN_BASE = "https://cdn.jsdelivr.net/npm/katex@$KATEX_VERSION/dist/"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -45,25 +41,15 @@ fun MathRenderer(
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.allowFileAccess = true
+                    settings.allowContentAccess = true
                     webViewClient = WebViewClient()
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    loadDataWithBaseURL(
-                        "https://cdn.jsdelivr.net",
-                        html,
-                        "text/html",
-                        "UTF-8",
-                        null
-                    )
+                    loadDataWithBaseURL(ASSET_BASE, html, "text/html", "UTF-8", null)
                 }
             },
             update = { wv ->
-                wv.loadDataWithBaseURL(
-                    "https://cdn.jsdelivr.net",
-                    html,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
+                wv.loadDataWithBaseURL(ASSET_BASE, html, "text/html", "UTF-8", null)
             },
             modifier = Modifier.fillMaxSize().padding(8.dp)
         )
@@ -82,9 +68,9 @@ private fun buildHtml(text: String, bg: Color): String {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-        <link rel="stylesheet" href="$KATEX_CDN_CSS">
-        <script defer src="$KATEX_CDN_JS"></script>
-        <script defer src="$KATEX_AUTO_RENDER_JS"></script>
+        <link rel="stylesheet" href="katex.min.css">
+        <script src="katex.min.js"></script>
+        <script src="contrib/auto-render.min.js"></script>
         <style>
             html, body {
                 margin: 0;
@@ -101,7 +87,9 @@ private fun buildHtml(text: String, bg: Color): String {
         </head>
         <body>$escaped
         <script>
-          document.addEventListener("DOMContentLoaded", function() {
+          // If bundled KaTeX assets exist, render immediately. Otherwise
+          // inject CDN <script>/<link> tags as a fallback.
+          function doRender() {
               if (window.renderMathInElement) {
                   renderMathInElement(document.body, {
                       delimiters: [
@@ -113,7 +101,25 @@ private fun buildHtml(text: String, bg: Color): String {
                       throwOnError: false
                   });
               }
-          });
+          }
+          if (typeof katex === "undefined") {
+              var cdn = "$CDN_BASE";
+              var link = document.createElement("link");
+              link.rel = "stylesheet";
+              link.href = cdn + "katex.min.css";
+              document.head.appendChild(link);
+              var s1 = document.createElement("script");
+              s1.src = cdn + "katex.min.js";
+              s1.onload = function() {
+                  var s2 = document.createElement("script");
+                  s2.src = cdn + "contrib/auto-render.min.js";
+                  s2.onload = doRender;
+                  document.head.appendChild(s2);
+              };
+              document.head.appendChild(s1);
+          } else {
+              doRender();
+          }
         </script>
         </body>
         </html>
