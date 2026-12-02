@@ -99,7 +99,7 @@ class PenSettingsRepository(private val context: Context) {
     }
 
     private fun readSystemShowTouches(): Boolean = try {
-        Settings.System.getInt(context.contentResolver, Settings.System.SHOW_TOUCHES, 0) != 0
+        Settings.System.getInt(context.contentResolver, "show_touches", 0) != 0
     } catch (e: Exception) { false }
 
     private fun readSystemPalmTouchOff(): Boolean? {

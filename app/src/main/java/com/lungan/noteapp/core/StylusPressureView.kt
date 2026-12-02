@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lungan.noteapp.ui.theme.Paper
 import kotlin.math.hypot
@@ -560,7 +561,7 @@ fun PressureStylusCanvas(
             factory = { ctx ->
                 PressureCanvasView(ctx).apply {
                     this.paperStyle = paperStyle
-                    this.penColorArgb = penColor.value.toInt()
+                    this.penColorArgb = penColor.toArgb()
                     this.textMode = textMode
                     applySettings(settings)
                     this.onStrokesChanged = onStrokesChanged
@@ -570,7 +571,7 @@ fun PressureStylusCanvas(
             },
             update = { view ->
                 view.paperStyle = paperStyle
-                view.penColorArgb = penColor.value.toInt()
+                view.penColorArgb = penColor.toArgb()
                 view.textMode = textMode
                 view.applySettings(settings)
                 view.onStrokesChanged = onStrokesChanged

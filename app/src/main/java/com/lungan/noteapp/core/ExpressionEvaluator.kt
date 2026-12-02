@@ -17,15 +17,20 @@ import net.objecthunter.exp4j.function.Function
  */
 object ExpressionEvaluator {
 
-    private val extraFunctions = listOf(
-        Function("cbrt", 1) { Math.cbrt(it[0]) },
-        Function("log10", 1) { Math.log10(it[0]) },
-        Function("log", 1) { Math.log10(it[0]) },
-        Function("lg", 1) { Math.log10(it[0]) },
-        Function("ln", 1) { Math.log(it[0]) },
-        Function("cot", 1) { 1.0 / Math.tan(it[0]) },
-        Function("sec", 1) { 1.0 / Math.cos(it[0]) },
-        Function("csc", 1) { 1.0 / Math.sin(it[0]) }
+    private fun expFn(name: String, argc: Int = 1, body: (DoubleArray) -> Double): Function =
+        object : Function(name, argc) {
+            override fun apply(vararg args: Double): Double = body(args)
+        }
+
+    internal val extraFunctions = listOf(
+        expFn("cbrt") { Math.cbrt(it[0]) },
+        expFn("log10") { Math.log10(it[0]) },
+        expFn("log") { Math.log10(it[0]) },
+        expFn("lg") { Math.log10(it[0]) },
+        expFn("ln") { Math.log(it[0]) },
+        expFn("cot") { 1.0 / Math.tan(it[0]) },
+        expFn("sec") { 1.0 / Math.cos(it[0]) },
+        expFn("csc") { 1.0 / Math.sin(it[0]) }
     )
 
     /**
@@ -118,7 +123,7 @@ object ExpressionEvaluator {
             if (err < bestErr) {
                 bestErr = err
                 bestN = n
-                bestD = d
+                bestD = d.toLong()
             }
         }
         if (bestErr > 1e-6) return null
@@ -127,7 +132,7 @@ object ExpressionEvaluator {
         else "$sign$combined/$bestD"
     }
 
-    private fun sanitize(raw: String): String {
+    internal fun sanitize(raw: String): String {
         return raw
             .replace("×", "*")
             .replace("÷", "/")

@@ -25,6 +25,12 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Ensure offline KaTeX and font assets
+        run: |
+          if [ ! -f app/src/main/assets/katex/katex.min.js ]; then
+            bash tools/setup_assets.sh
+          fi
+
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 

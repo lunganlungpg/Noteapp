@@ -7,7 +7,7 @@ import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
 import com.lungan.noteapp.data.NoteEntity
 import com.lungan.noteapp.data.NotebookEntity
-import com.lungan.noteapp.core.StylusPressureView.Companion.renderStrokesToBitmap
+import com.lungan.noteapp.core.PressureCanvasView.Companion.renderStrokesToBitmap
 import java.io.File
 
 /**

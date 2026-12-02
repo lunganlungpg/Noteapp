@@ -1,6 +1,7 @@
 package com.lungan.noteapp.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**

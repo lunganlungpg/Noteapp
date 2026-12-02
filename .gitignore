@@ -9,6 +9,7 @@
 .cxx
 local.properties
 *.apk
+!apk/*.apk
 *.aab
 *.ap_
 *.dex
@@ -18,6 +19,7 @@ keystore.properties
 
 # Kotlin
 *.class
+.kotlin/
 
 # Gradle
 .gradle/

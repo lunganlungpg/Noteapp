@@ -83,6 +83,10 @@ MotionEvent mode even without pairing (just with slightly higher latency).
 | Math eval      | exp4j 0.4.8                                             |
 | Math rendering | KaTeX 0.16.11 (WebView; bundled or CDN)                 |
 
+## Prebuilt APK
+
+A full signed debug APK (including bundled offline KaTeX `0.16.11` and Caveat, Kalam, and Patrick Hand fonts) is committed at [`apk/Noteapp-v1.0-debug.apk`](apk/Noteapp-v1.0-debug.apk) and can be sideloaded directly onto Android 8.0+ tablets.
+
 ## Build & run
 
 1. Clone:

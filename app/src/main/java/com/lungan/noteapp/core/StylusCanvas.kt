@@ -21,7 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.lungan.noteapp.ui.theme.GridLine
@@ -90,7 +91,7 @@ fun StylusCanvas(
                         onDragStart = { offset ->
                             current = Stroke(
                                 points = listOf(Point(offset.x, offset.y, System.currentTimeMillis())),
-                                colorArgb = penColor.value.toLong(),
+                                colorArgb = penColor.toArgb().toLong() and 0xFFFFFFFFL,
                                 widthPx = 6f
                             )
                         },
@@ -128,7 +129,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawStroke(stroke: 
             // Quadratic smoothing for a more inky feel
             val midX = (p0.x + p1.x) / 2f
             val midY = (p0.y + p1.y) / 2f
-            quadraticBezierTo(p0.x, p0.y, midX, midY)
+            quadraticTo(p0.x, p0.y, midX, midY)
         }
         val last = stroke.points.last()
         lineTo(last.x, last.y)
@@ -136,7 +137,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawStroke(stroke: 
     drawPath(
         path = path,
         color = Color(stroke.colorArgb).copy(alpha = 0.95f),
-        style = Stroke(
+        style = DrawStroke(
             width = stroke.widthPx,
             cap = StrokeCap.Round,
             join = StrokeJoin.Round

@@ -9,41 +9,43 @@
 # Requires: curl, tar, unzip, git (for google/fonts raw fetch).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "\$0")/.." && pwd)"
-ASSETS="\$ROOT/app/src/main/assets"
-FONTS="\$ROOT/app/src/main/res/font"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ASSETS="$ROOT/app/src/main/assets"
+FONTS="$ROOT/app/src/main/res/font"
 KATEX_VERSION="0.16.11"
 
-mkdir -p "\$ASSETS" "\$FONTS"
+mkdir -p "$ASSETS" "$FONTS"
 
-echo "==> Downloading KaTeX \$KATEX_VERSION into app/src/main/assets/katex/"
+echo "==> Downloading KaTeX $KATEX_VERSION into app/src/main/assets/katex/"
 TMP="$(mktemp -d)"
-trap 'rm -rf "\$TMP"' EXIT
-curl -fsSL "https://github.com/KaTeX/KaTeX/releases/download/v\$KATEX_VERSION/katex.tar.gz" \
-    -o "\$TMP/katex.tar.gz"
-tar -xzf "\$TMP/katex.tar.gz" -C "\$TMP"
-rm -rf "\$ASSETS/katex"
-mkdir -p "\$ASSETS/katex"
-cp -r "\$TMP/katex/"* "\$ASSETS/katex/"
-echo "    KaTeX installed at \$ASSETS/katex"
+trap 'rm -rf "$TMP"' EXIT
+curl -fsSL "https://github.com/KaTeX/KaTeX/releases/download/v$KATEX_VERSION/katex.tar.gz" \
+    -o "$TMP/katex.tar.gz"
+tar -xzf "$TMP/katex.tar.gz" -C "$TMP"
+rm -rf "$ASSETS/katex"
+mkdir -p "$ASSETS/katex"
+cp -r "$TMP/katex/"* "$ASSETS/katex/"
+echo "    KaTeX installed at $ASSETS/katex"
 
 echo
 echo "==> Downloading handwritten fonts into app/src/main/res/font/"
 download_font() {
-    local repo_path="\$1" out="\$2"
-    local url="https://github.com/google/fonts/raw/main/\$repo_path"
-    curl -fsSL "\$url" -o "\$FONTS/\$out"
-    echo "    \$out  ←  \$repo_path"
+    local repo_path="$1" out="$2"
+    local url="https://github.com/google/fonts/raw/main/$repo_path"
+    curl -fsSL "$url" -o "$FONTS/$out"
+    echo "    $out  ←  $repo_path"
 }
 
 # Caveat — large cursive, great for titles
-# File path may use either Caveat-Regular.ttf or static/Caveat-Regular.ttf
+# File path may use Caveat-Regular.ttf, static/Caveat-Regular.ttf, or variable Caveat[wght].ttf
 if curl -fsSLI "https://github.com/google/fonts/raw/main/ofl/caveat/Caveat-Regular.ttf" >/dev/null 2>&1; then
     download_font "ofl/caveat/Caveat-Regular.ttf" "caveat_regular.ttf"
     download_font "ofl/caveat/Caveat-Bold.ttf"    "caveat_bold.ttf"
-else
+elif curl -fsSLI "https://github.com/google/fonts/raw/main/ofl/caveat/static/Caveat-Regular.ttf" >/dev/null 2>&1; then
     download_font "ofl/caveat/static/Caveat-Regular.ttf" "caveat_regular.ttf"
     download_font "ofl/caveat/static/Caveat-Bold.ttf"    "caveat_bold.ttf"
+else
+    download_font "ofl/caveat/Caveat%5Bwght%5D.ttf" "caveat_regular.ttf"
 fi
 
 # Kalam — clean handwritten for body text

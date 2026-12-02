@@ -1,15 +1,16 @@
 package com.lungan.noteapp.core
 
 import android.content.Context
-import com.google.mlkit.digitalink.recognition.DigitalInkRecognizer
-import com.google.mlkit.digitalink.recognition.DigitalInkRecognizerOptions
-import com.google.mlkit.digitalink.recognition.Ink
-import com.google.mlkit.digitalink.recognition.RecognitionContext
-import com.google.mlkit.digitalink.recognition.WritingArea
-import com.google.mlkit.digitalink.model.DownloadConditions
-import com.google.mlkit.digitalink.model.InkRecognitionModel
-import com.google.mlkit.digitalink.model.InkRecognitionModelIdentifier
-import com.google.mlkit.digitalink.model.RemoteModelManager
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.vision.digitalink.DigitalInkRecognition
+import com.google.mlkit.vision.digitalink.DigitalInkRecognitionModel
+import com.google.mlkit.vision.digitalink.DigitalInkRecognitionModelIdentifier
+import com.google.mlkit.vision.digitalink.DigitalInkRecognizer
+import com.google.mlkit.vision.digitalink.DigitalInkRecognizerOptions
+import com.google.mlkit.vision.digitalink.Ink
+import com.google.mlkit.vision.digitalink.RecognitionContext
+import com.google.mlkit.vision.digitalink.WritingArea
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -23,16 +24,16 @@ class HandwritingRecognizer(
 ) {
 
     @Volatile private var currentTag: String = initialLanguage
-    @Volatile private var model: InkRecognitionModel
+    @Volatile private var model: DigitalInkRecognitionModel
     @Volatile private var recognizer: DigitalInkRecognizer
 
     private val remoteManager = RemoteModelManager.getInstance()
 
     init {
-        val mid = InkRecognitionModelIdentifier.fromLanguageTag(initialLanguage)
+        val mid = DigitalInkRecognitionModelIdentifier.fromLanguageTag(initialLanguage)
             ?: error("No ML Kit model for language tag '$initialLanguage'")
-        model = InkRecognitionModel.builder(mid).build()
-        recognizer = DigitalInkRecognizer.getClient(
+        model = DigitalInkRecognitionModel.builder(mid).build()
+        recognizer = DigitalInkRecognition.getClient(
             DigitalInkRecognizerOptions.builder(model).build()
         )
     }
@@ -43,9 +44,9 @@ class HandwritingRecognizer(
      */
     fun setLanguage(tag: String) {
         if (tag == currentTag) return
-        val mid = InkRecognitionModelIdentifier.fromLanguageTag(tag) ?: return
-        val newModel = InkRecognitionModel.builder(mid).build()
-        val newRec = DigitalInkRecognizer.getClient(
+        val mid = DigitalInkRecognitionModelIdentifier.fromLanguageTag(tag) ?: return
+        val newModel = DigitalInkRecognitionModel.builder(mid).build()
+        val newRec = DigitalInkRecognition.getClient(
             DigitalInkRecognizerOptions.builder(newModel).build()
         )
         synchronized(this) {
@@ -71,12 +72,13 @@ class HandwritingRecognizer(
         val ink = inkFromStrokes(strokes)
         val ctx = RecognitionContext.builder()
             .setPreContext("")
-            .setWritingArea(WritingArea.builder(1024f, 1024f).build())
+            .setWritingArea(WritingArea(1024f, 1024f))
             .build()
         val rec = recognizer  // capture volatile read
-        val result = runCatching { rec.recognize(ink).await() }
+        val result = runCatching { rec.recognize(ink, ctx).await() }
             .getOrNull() ?: return ""
-        return HandwritingPostProcessor.process(result.text.trim())
+        val text = result.candidates.firstOrNull()?.text?.trim().orEmpty()
+        return HandwritingPostProcessor.process(text)
     }
 
     private fun inkFromStrokes(strokes: List<Stroke>): Ink {
@@ -84,7 +86,7 @@ class HandwritingRecognizer(
         for (s in strokes) {
             val sb = Ink.Stroke.builder()
             for (p in s.points) {
-                sb.addPoint(Ink.Point.create(p.x, p.y))
+                sb.addPoint(Ink.Point.create(p.x, p.y, p.t))
             }
             builder.addStroke(sb.build())
         }

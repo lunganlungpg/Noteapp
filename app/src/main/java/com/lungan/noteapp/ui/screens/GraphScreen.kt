@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -29,6 +30,7 @@ import com.lungan.noteapp.ui.theme.HandwrittenTitle
 import com.lungan.noteapp.ui.theme.Paper
 import net.objecthunter.exp4j.ExpressionBuilder
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GraphScreen(
     expression: String,
@@ -38,13 +40,19 @@ fun GraphScreen(
 
     val fn: (Double) -> Double = remember(editable) {
         try {
-            val expr = ExpressionBuilder(editable)
-                .variable("x")
-                .build()
-            { x: Double ->
+            val cleaned = ExpressionEvaluator.sanitize(editable)
+            val builder = ExpressionBuilder(cleaned)
+                .variables("x", "pi", "e", "tau")
+            ExpressionEvaluator.extraFunctions.forEach { builder.function(it) }
+            val expr = builder.build()
+            expr.setVariable("pi", Math.PI)
+            expr.setVariable("e", Math.E)
+            expr.setVariable("tau", 2 * Math.PI)
+            val evaluator: (Double) -> Double = { x: Double ->
                 expr.setVariable("x", x)
                 expr.evaluate()
             }
+            evaluator
         } catch (t: Throwable) {
             { _ -> Double.NaN }
         }

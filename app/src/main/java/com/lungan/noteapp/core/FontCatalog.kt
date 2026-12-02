@@ -3,7 +3,6 @@ package com.lungan.noteapp.core
 import android.content.Context
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.core.content.res.ResourcesCompat
 
 /**
  * Catalog of handwritten fonts. Entries with a `resourceFileName` are looked
@@ -52,9 +51,7 @@ object FontCatalog {
         val id = context.resources.getIdentifier(fileName, "font", context.packageName)
         if (id == 0) return FontFamily.Cursive
         return runCatching {
-            val typeface = ResourcesCompat.getFont(context, id)
-                ?: return FontFamily.Cursive
-            FontFamily(Font(typeface))
+            FontFamily(Font(id))
         }.getOrDefault(FontFamily.Cursive)
     }
 }
