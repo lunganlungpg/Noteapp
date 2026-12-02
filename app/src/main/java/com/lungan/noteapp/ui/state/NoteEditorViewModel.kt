@@ -26,7 +26,6 @@ class NoteEditorViewModel(
     private val recognizer: HandwritingRecognizer
 ) : ViewModel() {
 
-    // Current page state (the page being edited)
     private val _strokes = MutableStateFlow<List<Stroke>>(emptyList())
     val strokes: StateFlow<List<Stroke>> = _strokes.asStateFlow()
 
@@ -41,23 +40,25 @@ class NoteEditorViewModel(
     private val _result = MutableStateFlow<String?>(null)
     val result: StateFlow<String?> = _result.asStateFlow()
 
-    // Note-level state
     private val _title = MutableStateFlow("Untitled")
     val title: StateFlow<String> = _title.asStateFlow()
 
     private val _paperStyle = MutableStateFlow("RULED")
     val paperStyle: StateFlow<String> = _paperStyle.asStateFlow()
 
-    /** Bumped whenever the current page's strokes need to be reloaded into the canvas. */
     private val _loadedVersion = MutableStateFlow(0)
     val loadedVersion: StateFlow<Int> = _loadedVersion.asStateFlow()
 
-    // Pages
     private val _pages = MutableStateFlow<List<PageEntity>>(emptyList())
     val pages: StateFlow<List<PageEntity>> = _pages.asStateFlow()
 
     private val _currentPageIndex = MutableStateFlow(0)
     val currentPageIndex: StateFlow<Int> = _currentPageIndex.asStateFlow()
+
+    /** Scribble-like text input mode. When true, strokes are transient and
+     * recognized into text at the cursor. */
+    private val _isTextMode = MutableStateFlow(false)
+    val isTextMode: StateFlow<Boolean> = _isTextMode.asStateFlow()
 
     private var currentNoteId: Long = 0L
     private var notebookId: Long = 0L
@@ -75,7 +76,6 @@ class NoteEditorViewModel(
                 _currentPageIndex.value = 0
                 loadPageIntoState(pagesList.first())
             } else {
-                // New note — start with one empty page in memory
                 val blank = PageEntity(noteId = 0L, pageNumber = 0)
                 _pages.value = listOf(blank)
                 _currentPageIndex.value = 0
@@ -138,6 +138,25 @@ class NoteEditorViewModel(
         }
     }
 
+    /**
+     * Scribble-like: transient strokes from text mode are recognized and the
+     * result is inserted at the cursor. Ink strokes are not touched.
+     */
+    fun onTextStroke(textStrokes: List<Stroke>) {
+        viewModelScope.launch {
+            val recognized = runCatching { recognizer.recognize(textStrokes) }
+                .getOrDefault("")
+            if (recognized.isNotBlank()) {
+                // Insert at cursor with a trailing space for natural word separation
+                insertAtCursor(recognized + " ")
+            }
+        }
+    }
+
+    fun setTextMode(enabled: Boolean) {
+        _isTextMode.value = enabled
+    }
+
     fun clearCanvas() {
         _strokes.value = emptyList()
         _mathTextValue.value = TextFieldValue("")
@@ -151,7 +170,6 @@ class NoteEditorViewModel(
         saveCurrentPageToMemory()
     }
 
-    /** Switch to a different page. Saves current page state first. */
     fun switchToPage(index: Int) {
         if (index == _currentPageIndex.value) return
         if (index < 0 || index >= _pages.value.size) return
@@ -161,20 +179,15 @@ class NoteEditorViewModel(
         _loadedVersion.value += 1
     }
 
-    /** Add a new blank page after the current one and switch to it. */
     fun addPage() {
         saveCurrentPageToMemory()
-        val newPage = PageEntity(
-            noteId = currentNoteId,
-            pageNumber = _pages.value.size
-        )
+        val newPage = PageEntity(noteId = currentNoteId, pageNumber = _pages.value.size)
         _pages.value = _pages.value + newPage
         _currentPageIndex.value = _pages.value.size - 1
         loadPageIntoState(newPage)
         _loadedVersion.value += 1
     }
 
-    /** Delete the current page. Switches to the previous one (or 0). */
     fun deleteCurrentPage() {
         if (_pages.value.size <= 1) return
         val idx = _currentPageIndex.value
@@ -183,18 +196,13 @@ class NoteEditorViewModel(
             if (page.id > 0) repo.deletePage(page)
         }
         val newList = _pages.value.toMutableList().apply { removeAt(idx) }
-        _pages.value = newList
-        val newIdx = (idx - 1).coerceAtLeast(0)
-        // Re-number pages
         _pages.value = newList.mapIndexed { i, p -> p.copy(pageNumber = i) }
+        val newIdx = (idx - 1).coerceAtLeast(0)
         _currentPageIndex.value = newIdx
         loadPageIntoState(_pages.value[newIdx])
         _loadedVersion.value += 1
     }
 
-    /**
-     * Sync the current page's strokes/text/result back into the in-memory list.
-     */
     private fun saveCurrentPageToMemory() {
         val idx = _currentPageIndex.value
         val pages = _pages.value.toMutableList()
@@ -224,12 +232,10 @@ class NoteEditorViewModel(
     private fun pickExpression(text: String): String? =
         text.lines().lastOrNull { ExpressionEvaluator.looksMathy(it) }
 
-    /** Persist the note and all its pages. */
     fun persist() {
         viewModelScope.launch {
             saveCurrentPageToMemory()
             val pagesList = _pages.value
-            // Keep note.rawText in sync with page 0 for the notes-list preview
             val firstPage = pagesList.firstOrNull()
             val n = NoteEntity(
                 id = currentNoteId.takeIf { it > 0 } ?: 0L,
@@ -244,7 +250,6 @@ class NoteEditorViewModel(
             )
             val newNoteId = repo.upsertNote(n)
             if (currentNoteId == 0L) currentNoteId = newNoteId
-            // Persist all pages
             pagesList.forEachIndexed { i, p ->
                 val toSave = p.copy(
                     noteId = currentNoteId,
@@ -252,7 +257,6 @@ class NoteEditorViewModel(
                     updatedAt = System.currentTimeMillis()
                 )
                 val savedId = repo.upsertPage(toSave)
-                // Update in-memory id if newly inserted
                 if (p.id == 0L) {
                     val list = _pages.value.toMutableList()
                     list[i] = toSave.copy(id = savedId)

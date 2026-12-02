@@ -30,11 +30,13 @@ class PressureCanvasView @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
+    /** Committed ink strokes (persisted). */
     private val strokes = mutableListOf<Stroke>()
+    /** Transient text-mode strokes (cleared after recognition). */
+    private val transientStrokes = mutableListOf<Stroke>()
     private var currentStroke: Stroke? = null
     private val predictedPoints = mutableListOf<Point>()
 
-    // Stroke paints
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -52,7 +54,6 @@ class PressureCanvasView @JvmOverloads constructor(
         color = Color.parseColor("#1F2933")
         alpha = 90
     }
-    /** Faded paint for transient text-mode strokes. */
     private val transientPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -80,7 +81,6 @@ class PressureCanvasView @JvmOverloads constructor(
         color = Color.parseColor("#B0413E")
     }
 
-    // Settings
     var paperStyle: String = "RULED"
     var penColorArgb: Int = Color.parseColor("#1F2933")
     var palmRejection: Boolean = true
@@ -96,15 +96,14 @@ class PressureCanvasView @JvmOverloads constructor(
     var strokeSmoothing: Float = 0.5f
     var onStrokesChanged: ((List<Stroke>) -> Unit)? = null
 
-    // Text mode (Scribble-like)
     var textMode: Boolean = false
     var textModeTimeoutMs: Long = 800L
     var onTextStroke: ((List<Stroke>) -> Unit)? = null
     private val textModeHandler = Handler(Looper.getMainLooper())
     private val textModeRunnable = Runnable {
-        if (textMode && strokes.isNotEmpty()) {
-            onTextStroke?.invoke(strokes.toList())
-            strokes.clear()
+        if (textMode && transientStrokes.isNotEmpty()) {
+            onTextStroke?.invoke(transientStrokes.toList())
+            transientStrokes.clear()
             currentStroke = null
             predictedPoints.clear()
             invalidate()
@@ -120,6 +119,7 @@ class PressureCanvasView @JvmOverloads constructor(
     fun setStrokes(initial: List<Stroke>) {
         strokes.clear()
         strokes.addAll(initial)
+        transientStrokes.clear()
         currentStroke = null
         predictedPoints.clear()
         textModeHandler.removeCallbacks(textModeRunnable)
@@ -128,6 +128,7 @@ class PressureCanvasView @JvmOverloads constructor(
 
     fun clear() {
         strokes.clear()
+        transientStrokes.clear()
         currentStroke = null
         predictedPoints.clear()
         textModeHandler.removeCallbacks(textModeRunnable)
@@ -165,7 +166,6 @@ class PressureCanvasView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 predictedPoints.clear()
-                // In text mode, cancel any pending recognition timer — user is writing more
                 if (textMode) textModeHandler.removeCallbacks(textModeRunnable)
                 val x = event.x
                 val y = event.y
@@ -222,19 +222,20 @@ class PressureCanvasView @JvmOverloads constructor(
                     onStrokesChanged?.invoke(strokes.toList())
                 } else {
                     currentStroke?.let { finished ->
-                        // Beautify the stroke on commit (ink mode only)
-                        val final = if (beautifyEnabled && !textMode) {
-                            StrokeSmoother.beautify(finished, strokeSmoothing)
-                        } else {
-                            finished
-                        }
-                        strokes.add(final)
                         if (textMode) {
-                            // Transient: schedule recognition after timeout.
-                            // Strokes stay visible (faded) until recognition fires.
+                            // Transient: add to transientStrokes, schedule recognition.
+                            // Ink strokes (in `strokes`) are NOT touched.
+                            transientStrokes.add(finished)
                             textModeHandler.removeCallbacks(textModeRunnable)
                             textModeHandler.postDelayed(textModeRunnable, textModeTimeoutMs)
                         } else {
+                            // Ink mode: beautify and commit
+                            val final = if (beautifyEnabled) {
+                                StrokeSmoother.beautify(finished, strokeSmoothing)
+                            } else {
+                                finished
+                            }
+                            strokes.add(final)
                             onStrokesChanged?.invoke(strokes.toList())
                         }
                     }
@@ -326,9 +327,10 @@ class PressureCanvasView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         drawPaper(canvas, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
-        // In text mode, committed strokes are transient — draw them faded
-        val committedPaint = if (textMode) transientPaint else null
-        strokes.forEach { drawStroke(canvas, it, committedPaint) }
+        // Committed ink strokes (normal paint)
+        strokes.forEach { drawStroke(canvas, it, null) }
+        // Transient text-mode strokes (faded paint)
+        transientStrokes.forEach { drawStroke(canvas, it, transientPaint) }
         currentStroke?.let { drawStroke(canvas, it, null) }
         drawPredicted(canvas)
         if (showHoverCursor && !hoverX.isNaN() && !hoverY.isNaN()) {

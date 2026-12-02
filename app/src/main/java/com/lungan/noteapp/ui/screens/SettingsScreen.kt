@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lungan.noteapp.core.FontCatalog
 import com.lungan.noteapp.core.InputDeviceUtil
 import com.lungan.noteapp.core.PenSettings
 import com.lungan.noteapp.core.PenSettingsRepository
@@ -75,6 +76,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     val settings by repo.settings.collectAsState(initial = PenSettings())
     val scope = rememberCoroutineScope()
     val caps = remember { InputDeviceUtil.capabilities() }
+    val availableFonts = remember { FontCatalog.availableEntries(context) }
 
     Scaffold(
         containerColor = Paper,
@@ -171,11 +173,48 @@ fun SettingsScreen(onBack: () -> Unit) {
                     onChange = { scope.launch { repo.setMaxPenWidth(it) } }
                 )
             }
+            item { SectionHeader("Beautification") }
+            item {
+                SwitchRow(
+                    title = "Stroke beautification",
+                    subtitle = "Smooth + subdivide strokes on commit for cleaner curves",
+                    checked = settings.beautifyEnabled,
+                    onChange = { scope.launch { repo.setBeautifyEnabled(it) } }
+                )
+            }
+            item {
+                SliderRow(
+                    title = "Smoothing strength",
+                    value = settings.strokeSmoothing,
+                    range = 0f..1f,
+                    steps = 19,
+                    valueText = "%.0f%%".format(settings.strokeSmoothing * 100),
+                    onChange = { scope.launch { repo.setStrokeSmoothing(it) } }
+                )
+            }
+            item { SectionHeader("Typography") }
+            item {
+                FontRow(
+                    currentKey = settings.handwrittenFont,
+                    available = availableFonts,
+                    onPick = { key -> scope.launch { repo.setHandwrittenFont(key) } }
+                )
+            }
             item { SectionHeader("Handwriting recognition") }
             item {
                 LanguageRow(
                     current = settings.handwritingModel,
                     onPick = { tag -> scope.launch { repo.setHandwritingModel(tag) } }
+                )
+            }
+            item {
+                SliderRow(
+                    title = "Text-mode recognition delay",
+                    value = settings.textModeTimeoutMs.toFloat(),
+                    range = 200f..3000f,
+                    steps = 27,
+                    valueText = "%d ms".format(settings.textModeTimeoutMs),
+                    onChange = { scope.launch { repo.setTextModeTimeout(it.toLong()) } }
                 )
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -192,10 +231,7 @@ private fun DetectedDeviceCard(caps: InputDeviceUtil.PenCapabilities) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text("Detected input device", style = HandwrittenTitle, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(4.dp))
-            Text(
-                "Device: ${caps.deviceName ?: "No stylus found"}",
-                style = HandwrittenBody
-            )
+            Text("Device: ${caps.deviceName ?: "No stylus found"}", style = HandwrittenBody)
             Text("Pressure: ${yesNo(caps.hasPressure)}", style = HandwrittenBody)
             Text("Tilt: ${yesNo(caps.hasTilt)}", style = HandwrittenBody)
             Text("Azimuth: ${yesNo(caps.hasOrientation)}", style = HandwrittenBody)
@@ -254,6 +290,37 @@ private fun SliderRow(
             valueRange = range,
             steps = steps
         )
+    }
+}
+
+@Composable
+private fun FontRow(
+    currentKey: String,
+    available: List<FontCatalog.FontEntry>,
+    onPick: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val current = available.firstOrNull { it.key == currentKey }?.displayName ?: currentKey
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text("Handwritten font", style = HandwrittenBody, fontWeight = FontWeight.Medium)
+        Text(
+            "Run tools/setup_assets.sh to add Caveat, Kalam, Patrick Hand.",
+            style = HandwrittenBody.copy(fontSize = 14.sp)
+        )
+        Spacer(Modifier.height(4.dp))
+        Box {
+            OutlinedButton(onClick = { expanded = true }) {
+                Text(current)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                available.forEach { entry ->
+                    DropdownMenuItem(
+                        text = { Text(entry.displayName) },
+                        onClick = { onPick(entry.key); expanded = false }
+                    )
+                }
+            }
+        }
     }
 }
 
