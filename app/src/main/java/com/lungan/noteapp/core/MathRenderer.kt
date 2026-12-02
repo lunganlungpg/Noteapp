@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -20,13 +19,13 @@ import androidx.compose.ui.viewinterop.AndroidView
  *
  * For full offline support, download KaTeX 0.16.x and copy its files into
  * app/src/main/assets/katex/  (katex.min.css, katex.min.js, fonts/*)
- * Then change ASSET_BASE below to "file:///android_asset/katex/".
+ * Then change baseUrl below to "file:///android_asset/katex/".
  */
 private const val KATEX_CDN_CSS =
     "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
 private const val KATEX_CDN_JS =
     "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
-private const val KATEX_AUTO RENDER_JS =
+private const val KATEX_AUTO_RENDER_JS =
     "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -36,13 +35,14 @@ fun MathRenderer(
     modifier: Modifier = Modifier,
     backgroundColor: Color = Color.Transparent
 ) {
-    val context = LocalContext.current
-    val html = remember(text) { buildHtml(text, backgroundColor) }
+    val html = androidx.compose.runtime.remember(text, backgroundColor) {
+        buildHtml(text, backgroundColor)
+    }
 
     Box(modifier = modifier.background(backgroundColor)) {
         AndroidView(
-            factory = {
-                WebView(it).apply {
+            factory = { ctx ->
+                WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     webViewClient = WebViewClient()
@@ -75,7 +75,7 @@ private fun buildHtml(text: String, bg: Color): String {
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
-    val bgCss = if (bg == Color.Transparent) "transparent" else "#${alpha(bg)}"
+    val bgCss = if (bg == Color.Transparent) "transparent" else rgbHex(bg)
     return """
         <!doctype html>
         <html>
@@ -84,7 +84,7 @@ private fun buildHtml(text: String, bg: Color): String {
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
         <link rel="stylesheet" href="$KATEX_CDN_CSS">
         <script defer src="$KATEX_CDN_JS"></script>
-        <script defer src="$KATEX_AUTO RENDER_JS"></script>
+        <script defer src="$KATEX_AUTO_RENDER_JS"></script>
         <style>
             html, body {
                 margin: 0;
@@ -120,10 +120,9 @@ private fun buildHtml(text: String, bg: Color): String {
     """.trimIndent()
 }
 
-private fun alpha(c: Color): String {
-    val a = (c.alpha * 255).toInt().toString(16).padStart(2, '0')
+private fun rgbHex(c: Color): String {
     val r = (c.red * 255).toInt().toString(16).padStart(2, '0')
     val g = (c.green * 255).toInt().toString(16).padStart(2, '0')
     val b = (c.blue * 255).toInt().toString(16).padStart(2, '0')
-    return "$r$g$b"  // ARGB would be aarrggbb; we return rgb for CSS
+    return "#$r$g$b"
 }
