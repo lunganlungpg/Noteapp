@@ -32,14 +32,38 @@ data class NoteEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val notebookId: Long,
     val title: String = "Untitled",
-    /** Plain recognized text (raw handwriting recognition output). */
+    /**
+     * Legacy fields kept in sync with page 1's data so the notes-list preview
+     * keeps working without a join. Page-specific content lives in PageEntity.
+     */
     val rawText: String = "",
-    /** LaTeX / math-aware text rendered with MathRenderer. */
     val mathText: String = "",
-    /** Last computed result, if the note contained an expression. */
     val lastResult: String? = null,
-    /** Serialized strokes JSON. */
     val strokesJson: String = "[]",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "pages",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["noteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("noteId")]
+)
+data class PageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val noteId: Long,
+    val pageNumber: Int,
+    val strokesJson: String = "[]",
+    val rawText: String = "",
+    val mathText: String = "",
+    val lastResult: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )

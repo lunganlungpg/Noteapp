@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface NotebookDao {
     @Query("SELECT * FROM notebooks ORDER BY updatedAt DESC")
- fun observeAll(): Flow<List<NotebookEntity>>
+    fun observeAll(): Flow<List<NotebookEntity>>
 
     @Query("SELECT * FROM notebooks WHERE id = :id")
     suspend fun getById(id: Long): NotebookEntity?
@@ -48,4 +48,28 @@ interface NoteDao {
 
     @Delete
     suspend fun delete(note: NoteEntity)
+}
+
+@Dao
+interface PageDao {
+    @Query("SELECT * FROM pages WHERE noteId = :noteId ORDER BY pageNumber ASC")
+    fun observeForNote(noteId: Long): Flow<List<PageEntity>>
+
+    @Query("SELECT * FROM pages WHERE noteId = :noteId ORDER BY pageNumber ASC")
+    suspend fun listForNote(noteId: Long): List<PageEntity>
+
+    @Query("SELECT * FROM pages WHERE id = :id")
+    suspend fun getById(id: Long): PageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(page: PageEntity): Long
+
+    @Update
+    suspend fun update(page: PageEntity)
+
+    @Delete
+    suspend fun delete(page: PageEntity)
+
+    @Query("DELETE FROM pages WHERE noteId = :noteId")
+    suspend fun deleteAllForNote(noteId: Long)
 }

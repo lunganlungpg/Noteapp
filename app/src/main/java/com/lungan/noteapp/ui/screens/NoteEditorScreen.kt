@@ -14,8 +14,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
@@ -40,17 +44,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.lungan.noteapp.core.Exporter
 import com.lungan.noteapp.core.MathRenderer
 import com.lungan.noteapp.core.PenSettings
 import com.lungan.noteapp.core.PenSettingsRepository
 import com.lungan.noteapp.core.PressureStylusCanvas
+import com.lungan.noteapp.core.StrokeCodec
 import com.lungan.noteapp.ui.state.NoteEditorViewModel
 import com.lungan.noteapp.ui.theme.AccentBlue
 import com.lungan.noteapp.ui.theme.AccentGreen
@@ -103,6 +104,8 @@ fun NoteEditorScreen(
     val strokes by vm.strokes.collectAsState()
     val paperStyle by vm.paperStyle.collectAsState()
     val loadedVersion by vm.loadedVersion.collectAsState()
+    val pages by vm.pages.collectAsState()
+    val currentPageIndex by vm.currentPageIndex.collectAsState()
 
     val penSettingsRepo = remember { PenSettingsRepository(context) }
     val penSettings by penSettingsRepo.settings.collectAsState(initial = PenSettings())
@@ -138,7 +141,6 @@ fun NoteEditorScreen(
                     IconButton(onClick = onPersist) {
                         Icon(Icons.Filled.Save, "Save")
                     }
-                    // PNG export
                     IconButton(onClick = {
                         val fakeNote = com.lungan.noteapp.data.NoteEntity(
                             id = noteId, notebookId = notebookId,
@@ -146,16 +148,13 @@ fun NoteEditorScreen(
                             rawText = mathTextValue.text,
                             mathText = mathTextValue.text,
                             lastResult = result,
-                            strokesJson = com.lungan.noteapp.core.StrokeCodec.encode(strokes)
+                            strokesJson = StrokeCodec.encode(strokes)
                         )
                         val file = exporter.export(fakeNote, null, Exporter.Format.PNG)
-                        context.startActivity(
-                            exporter.shareIntent(file, Exporter.Format.PNG.mime)
-                        )
+                        context.startActivity(exporter.shareIntent(file, Exporter.Format.PNG.mime))
                     }) {
                         Icon(Icons.Filled.Image, "Export PNG")
                     }
-                    // PDF export
                     IconButton(onClick = {
                         val fakeNote = com.lungan.noteapp.data.NoteEntity(
                             id = noteId, notebookId = notebookId,
@@ -163,22 +162,29 @@ fun NoteEditorScreen(
                             rawText = mathTextValue.text,
                             mathText = mathTextValue.text,
                             lastResult = result,
-                            strokesJson = com.lungan.noteapp.core.StrokeCodec.encode(strokes)
+                            strokesJson = StrokeCodec.encode(strokes)
                         )
                         val file = exporter.export(fakeNote, null, Exporter.Format.PDF)
-                        context.startActivity(
-                            exporter.shareIntent(file, Exporter.Format.PDF.mime)
-                        )
+                        context.startActivity(exporter.shareIntent(file, Exporter.Format.PDF.mime))
                     }) {
                         Icon(Icons.Filled.Share, "Export PDF")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)
             )
+        },
+        bottomBar = {
+            PageNavigationBar(
+                currentPageIndex = currentPageIndex,
+                pageCount = pages.size,
+                onPrev = { vm.switchToPage(currentPageIndex - 1) },
+                onNext = { vm.switchToPage(currentPageIndex + 1) },
+                onAddPage = { vm.addPage() },
+                onDeletePage = { vm.deleteCurrentPage() }
+            )
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // Operation palette — chips now insert LaTeX into the math field
             LazyRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -200,10 +206,11 @@ fun NoteEditorScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                key(noteId, loadedVersion) {
+                // Recreate canvas when note, page, or loaded version changes
+                key(noteId, currentPageIndex, loadedVersion) {
                     PressureStylusCanvas(
                         initialStrokes = strokes,
-                        reloadKey = Pair(noteId, loadedVersion),
+                        reloadKey = Triple(noteId, currentPageIndex, loadedVersion),
                         settings = penSettings,
                         paperStyle = paperStyle,
                         onStrokesChanged = { vm.onStrokesChanged(it) }
@@ -230,22 +237,19 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Editable math text field — cursor-aware, chips insert at cursor,
-            // handwriting recognition appends here too.
             OutlinedTextField(
                 value = mathTextValue,
                 onValueChange = { vm.setMathText(it) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 4.dp),
-                label = { Text("Math text", style = HandwrittenBody) },
+                label = { Text("Math text (page ${currentPageIndex + 1})", style = HandwrittenBody) },
                 placeholder = { Text("Write with the stylus or tap an op chip…", style = HandwrittenBody) },
                 textStyle = HandwrittenBody.copy(fontWeight = FontWeight.Medium),
                 minLines = 2,
                 maxLines = 4
             )
 
-            // Rendered preview + result
             Card(
                 modifier = Modifier.fillMaxWidth().padding(8.dp),
                 colors = CardDefaults.cardColors(containerColor = Paper.copy(alpha = 0.6f))
@@ -274,6 +278,43 @@ fun NoteEditorScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PageNavigationBar(
+    currentPageIndex: Int,
+    pageCount: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onAddPage: () -> Unit,
+    onDeletePage: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        IconButton(onClick = onPrev, enabled = currentPageIndex > 0) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous page")
+        }
+        Text(
+            "Page ${currentPageIndex + 1} of $pageCount",
+            style = HandwrittenBody.copy(fontWeight = FontWeight.Medium),
+            modifier = Modifier.weight(1f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        IconButton(onClick = onNext, enabled = currentPageIndex < pageCount - 1) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next page")
+        }
+        IconButton(onClick = onAddPage) {
+            Icon(Icons.Filled.Add, "Add page")
+        }
+        IconButton(onClick = onDeletePage, enabled = pageCount > 1) {
+            Icon(Icons.Filled.Delete, "Delete page")
         }
     }
 }
