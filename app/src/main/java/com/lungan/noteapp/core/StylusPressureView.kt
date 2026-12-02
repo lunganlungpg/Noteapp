@@ -9,6 +9,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
@@ -30,13 +32,9 @@ class PressureCanvasView @JvmOverloads constructor(
 
     private val strokes = mutableListOf<Stroke>()
     private var currentStroke: Stroke? = null
-    /**
-     * Predicted points extrapolated from the last two real points. Drawn faded
-     * so ink appears to arrive one frame earlier — reduces perceived latency on
-     * 144Hz displays like the Xiaomi Pad 8. Discarded on the next real sample.
-     */
     private val predictedPoints = mutableListOf<Point>()
 
+    // Stroke paints
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -54,31 +52,35 @@ class PressureCanvasView @JvmOverloads constructor(
         color = Color.parseColor("#1F2933")
         alpha = 90
     }
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    /** Faded paint for transient text-mode strokes. */
+    private val transientPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.parseColor("#3B6FA5")
+        alpha = 120
+    }
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1f
         color = Color.parseColor("#E7DDC9")
     }
     private val marginPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f
+        style = Paint.Style.STROKE; strokeWidth = 1.5f
         color = Color.parseColor("#E07A3C")
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#D8CDB6")
-        style = Paint.Style.FILL
+        color = Color.parseColor("#D8CDB6"); style = Paint.Style.FILL
     }
     private val hoverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f
+        style = Paint.Style.STROKE; strokeWidth = 1.5f
         color = Color.parseColor("#3B6FA5")
     }
     private val eraserCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f
+        style = Paint.Style.STROKE; strokeWidth = 1.5f
         color = Color.parseColor("#B0413E")
     }
 
+    // Settings
     var paperStyle: String = "RULED"
     var penColorArgb: Int = Color.parseColor("#1F2933")
     var palmRejection: Boolean = true
@@ -90,7 +92,24 @@ class PressureCanvasView @JvmOverloads constructor(
     var minPenWidthPx: Float = 2f
     var maxPenWidthPx: Float = 18f
     var predictedInkEnabled: Boolean = true
+    var beautifyEnabled: Boolean = true
+    var strokeSmoothing: Float = 0.5f
     var onStrokesChanged: ((List<Stroke>) -> Unit)? = null
+
+    // Text mode (Scribble-like)
+    var textMode: Boolean = false
+    var textModeTimeoutMs: Long = 800L
+    var onTextStroke: ((List<Stroke>) -> Unit)? = null
+    private val textModeHandler = Handler(Looper.getMainLooper())
+    private val textModeRunnable = Runnable {
+        if (textMode && strokes.isNotEmpty()) {
+            onTextStroke?.invoke(strokes.toList())
+            strokes.clear()
+            currentStroke = null
+            predictedPoints.clear()
+            invalidate()
+        }
+    }
 
     private var hoverX: Float = Float.NaN
     private var hoverY: Float = Float.NaN
@@ -103,6 +122,7 @@ class PressureCanvasView @JvmOverloads constructor(
         strokes.addAll(initial)
         currentStroke = null
         predictedPoints.clear()
+        textModeHandler.removeCallbacks(textModeRunnable)
         invalidate()
     }
 
@@ -110,8 +130,9 @@ class PressureCanvasView @JvmOverloads constructor(
         strokes.clear()
         currentStroke = null
         predictedPoints.clear()
+        textModeHandler.removeCallbacks(textModeRunnable)
         invalidate()
-        onStrokesChanged?.invoke(emptyList())
+        if (!textMode) onStrokesChanged?.invoke(emptyList())
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -144,6 +165,8 @@ class PressureCanvasView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 predictedPoints.clear()
+                // In text mode, cancel any pending recognition timer — user is writing more
+                if (textMode) textModeHandler.removeCallbacks(textModeRunnable)
                 val x = event.x
                 val y = event.y
                 val t = System.currentTimeMillis()
@@ -199,8 +222,21 @@ class PressureCanvasView @JvmOverloads constructor(
                     onStrokesChanged?.invoke(strokes.toList())
                 } else {
                     currentStroke?.let { finished ->
-                        strokes.add(finished)
-                        onStrokesChanged?.invoke(strokes.toList())
+                        // Beautify the stroke on commit (ink mode only)
+                        val final = if (beautifyEnabled && !textMode) {
+                            StrokeSmoother.beautify(finished, strokeSmoothing)
+                        } else {
+                            finished
+                        }
+                        strokes.add(final)
+                        if (textMode) {
+                            // Transient: schedule recognition after timeout.
+                            // Strokes stay visible (faded) until recognition fires.
+                            textModeHandler.removeCallbacks(textModeRunnable)
+                            textModeHandler.postDelayed(textModeRunnable, textModeTimeoutMs)
+                        } else {
+                            onStrokesChanged?.invoke(strokes.toList())
+                        }
                     }
                 }
                 currentStroke = null
@@ -265,10 +301,6 @@ class PressureCanvasView @JvmOverloads constructor(
         }.getOrDefault(0f)
     } else 0f
 
-    /**
-     * Extrapolate 2 future points from the last two real samples so the ink
-     * visually "leads" the actual pen position by ~16 ms.
-     */
     private fun updatePredictedPoints() {
         if (!predictedInkEnabled) return
         val s = currentStroke ?: return
@@ -279,8 +311,7 @@ class PressureCanvasView @JvmOverloads constructor(
         val dy = p2.y - p1.y
         val speed = hypot(dx.toDouble(), dy.toDouble())
         if (speed < 1.0) return
-        val count = 2
-        for (i in 1..count) {
+        for (i in 1..2) {
             predictedPoints.add(Point(
                 p2.x + dx * i,
                 p2.y + dy * i,
@@ -295,8 +326,10 @@ class PressureCanvasView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         drawPaper(canvas, width.toFloat(), height.toFloat(), resources.displayMetrics.density)
-        strokes.forEach { drawStroke(canvas, it) }
-        currentStroke?.let { drawStroke(canvas, it) }
+        // In text mode, committed strokes are transient — draw them faded
+        val committedPaint = if (textMode) transientPaint else null
+        strokes.forEach { drawStroke(canvas, it, committedPaint) }
+        currentStroke?.let { drawStroke(canvas, it, null) }
         drawPredicted(canvas)
         if (showHoverCursor && !hoverX.isNaN() && !hoverY.isNaN()) {
             val paint = if (eraserActive) eraserCursorPaint else hoverPaint
@@ -322,28 +355,20 @@ class PressureCanvasView @JvmOverloads constructor(
         when (paperStyle) {
             "RULED" -> {
                 var y = step
-                while (y < h) {
-                    canvas.drawLine(0f, y, w, y, linePaint); y += step
-                }
+                while (y < h) { canvas.drawLine(0f, y, w, y, linePaint); y += step }
                 canvas.drawLine(64f * density, 0f, 64f * density, h, marginPaint)
             }
             "GRID" -> {
                 var x = 0f
-                while (x < w) {
-                    canvas.drawLine(x, 0f, x, h, linePaint); x += step
-                }
+                while (x < w) { canvas.drawLine(x, 0f, x, h, linePaint); x += step }
                 var y = 0f
-                while (y < h) {
-                    canvas.drawLine(0f, y, w, y, linePaint); y += step
-                }
+                while (y < h) { canvas.drawLine(0f, y, w, y, linePaint); y += step }
             }
             "DOTTED" -> {
                 var y = step / 2f
                 while (y < h) {
                     var x = step / 2f
-                    while (x < w) {
-                        canvas.drawCircle(x, y, 1.6f, dotPaint); x += step
-                    }
+                    while (x < w) { canvas.drawCircle(x, y, 1.6f, dotPaint); x += step }
                     y += step
                 }
             }
@@ -351,18 +376,13 @@ class PressureCanvasView @JvmOverloads constructor(
         }
     }
 
-    /**
-     * Calligraphic brush: each sample becomes a rotated ellipse whose major
-     * axis runs along the pen's azimuth and whose minor axis is the pressure-
-     * based width. Falls back to a smooth quadratic path when no tilt data.
-     */
-    private fun drawStroke(canvas: Canvas, stroke: Stroke) {
+    private fun drawStroke(canvas: Canvas, stroke: Stroke, overridePaint: Paint?) {
         if (stroke.points.isEmpty()) return
         val hasTiltData = stroke.points.any { it.tiltRad > 0.01f || it.orientationRad != 0f }
-        if (hasTiltData && tiltEnabled) {
+        if (hasTiltData && tiltEnabled && overridePaint == null) {
             drawCalligraphicStroke(canvas, stroke)
         } else {
-            drawPlainStroke(canvas, stroke)
+            drawPlainStroke(canvas, stroke, overridePaint)
         }
     }
 
@@ -393,11 +413,12 @@ class PressureCanvasView @JvmOverloads constructor(
         }
     }
 
-    private fun drawPlainStroke(canvas: Canvas, stroke: Stroke) {
-        strokePaint.color = stroke.colorArgb.toInt()
-        strokePaint.strokeWidth = stroke.widthPx
+    private fun drawPlainStroke(canvas: Canvas, stroke: Stroke, overridePaint: Paint?) {
+        val paint = overridePaint ?: strokePaint
+        paint.color = stroke.colorArgb.toInt()
+        paint.strokeWidth = stroke.widthPx
         if (stroke.points.size < 2) {
-            canvas.drawPoint(stroke.points[0].x, stroke.points[0].y, strokePaint)
+            canvas.drawPoint(stroke.points[0].x, stroke.points[0].y, paint)
             return
         }
         val path = Path()
@@ -411,10 +432,9 @@ class PressureCanvasView @JvmOverloads constructor(
         }
         val last = stroke.points.last()
         path.lineTo(last.x, last.y)
-        canvas.drawPath(path, strokePaint)
+        canvas.drawPath(path, paint)
     }
 
-    /** Rasterise the current canvas to a Bitmap. */
     fun captureBitmap(): Bitmap {
         val w = if (width > 0) width else 1080
         val h = if (height > 0) height else 1500
@@ -422,16 +442,12 @@ class PressureCanvasView @JvmOverloads constructor(
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.parseColor("#FAF6F0"))
         drawPaper(canvas, w.toFloat(), h.toFloat(), resources.displayMetrics.density)
-        strokes.forEach { drawStroke(canvas, it) }
-        currentStroke?.let { drawStroke(canvas, it) }
+        strokes.forEach { drawStroke(canvas, it, null) }
+        currentStroke?.let { drawStroke(canvas, it, null) }
         return bitmap
     }
 
     companion object {
-        /**
-         * Render a stroke list to a Bitmap without instantiating a View.
-         * Used by Exporter for headless PNG generation.
-         */
         fun renderStrokesToBitmap(
             strokes: List<Stroke>,
             paperStyle: String,
@@ -532,7 +548,9 @@ fun PressureStylusCanvas(
     modifier: Modifier = Modifier,
     paperStyle: String = "RULED",
     penColor: ComposeColor = ComposeColor(0xFF1F2933),
-    onStrokesChanged: (List<Stroke>) -> Unit
+    textMode: Boolean = false,
+    onStrokesChanged: (List<Stroke>) -> Unit,
+    onTextStroke: ((List<Stroke>) -> Unit)? = null
 ) {
     Box(modifier = modifier.background(Paper)) {
         AndroidView(
@@ -541,16 +559,20 @@ fun PressureStylusCanvas(
                 PressureCanvasView(ctx).apply {
                     this.paperStyle = paperStyle
                     this.penColorArgb = penColor.value.toInt()
+                    this.textMode = textMode
                     applySettings(settings)
                     this.onStrokesChanged = onStrokesChanged
+                    this.onTextStroke = onTextStroke
                     setStrokes(initialStrokes)
                 }
             },
             update = { view ->
                 view.paperStyle = paperStyle
                 view.penColorArgb = penColor.value.toInt()
+                view.textMode = textMode
                 view.applySettings(settings)
                 view.onStrokesChanged = onStrokesChanged
+                view.onTextStroke = onTextStroke
             }
         )
     }
@@ -565,5 +587,8 @@ private fun PressureCanvasView.applySettings(s: PenSettings) {
     gestureExclusionEnabled = s.systemGestureExclusion
     minPenWidthPx = s.minPenWidthPx
     maxPenWidthPx = s.maxPenWidthPx
+    beautifyEnabled = s.beautifyEnabled
+    strokeSmoothing = s.strokeSmoothing
+    textModeTimeoutMs = s.textModeTimeoutMs
     requestLayout()
 }

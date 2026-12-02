@@ -1,14 +1,13 @@
 package com.lungan.noteapp.core
 
 import android.content.Context
-import android.os.Build
 import android.provider.Settings
-import android.view.MotionEvent
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -19,14 +18,7 @@ private val Context.penSettingsStore: DataStore<Preferences> by preferencesDataS
 )
 
 /**
- * Pen behaviour settings. Defaults are chosen to "just work" on a stylus-
- * equipped tablet (e.g. Xiaomi Pad 8 + Focus Pen Pro) but read from system
- * settings where possible:
- *   - showHoverCursor defaults to Settings.System.SHOW_TOUCHES
- *   - palmRejection defaults to true (matches HyperOS "palm touch" off, which
- *     is the recommended state for serious inking)
- *
- * Users can override any of these in the Settings screen.
+ * Pen behaviour + typography settings.
  */
 data class PenSettings(
     val palmRejection: Boolean = true,
@@ -37,7 +29,12 @@ data class PenSettings(
     val systemGestureExclusion: Boolean = true,
     val minPenWidthPx: Float = 2f,
     val maxPenWidthPx: Float = 18f,
-    val handwritingModel: String = "en"
+    val handwritingModel: String = "en",
+    // New: typography + beautification
+    val handwrittenFont: String = "cursive",
+    val strokeSmoothing: Float = 0.5f,
+    val beautifyEnabled: Boolean = true,
+    val textModeTimeoutMs: Long = 800L
 )
 
 class PenSettingsRepository(private val context: Context) {
@@ -52,15 +49,17 @@ class PenSettingsRepository(private val context: Context) {
         val MIN_PEN_WIDTH = floatPreferencesKey("min_pen_width")
         val MAX_PEN_WIDTH = floatPreferencesKey("max_pen_width")
         val HANDWRITING_MODEL = stringPreferencesKey("handwriting_model")
+        val HANDWRITTEN_FONT = stringPreferencesKey("handwritten_font")
+        val STROKE_SMOOTHING = floatPreferencesKey("stroke_smoothing")
+        val BEAUTIFY_ENABLED = booleanPreferencesKey("beautify_enabled")
+        val TEXT_MODE_TIMEOUT = longPreferencesKey("text_mode_timeout")
     }
 
     val settings: Flow<PenSettings> = context.penSettingsStore.data.map { p ->
         val systemShowTouches = readSystemShowTouches()
         val systemPalmTouch = readSystemPalmTouchOff()
         PenSettings(
-            palmRejection = p[Keys.PALM_REJECTION]
-                ?: systemPalmTouch   // if HyperOS palm-touch is off, we honour it
-                ?: true,
+            palmRejection = p[Keys.PALM_REJECTION] ?: systemPalmTouch ?: true,
             showHoverCursor = p[Keys.SHOW_HOVER] ?: systemShowTouches,
             pressureMultiplier = p[Keys.PRESSURE_MULT] ?: 1.0f,
             tiltEnabled = p[Keys.TILT_ENABLED] ?: true,
@@ -68,7 +67,11 @@ class PenSettingsRepository(private val context: Context) {
             systemGestureExclusion = p[Keys.GESTURE_EXCLUSION] ?: true,
             minPenWidthPx = p[Keys.MIN_PEN_WIDTH] ?: 2f,
             maxPenWidthPx = p[Keys.MAX_PEN_WIDTH] ?: 18f,
-            handwritingModel = p[Keys.HANDWRITING_MODEL] ?: "en"
+            handwritingModel = p[Keys.HANDWRITING_MODEL] ?: "en",
+            handwrittenFont = p[Keys.HANDWRITTEN_FONT] ?: "cursive",
+            strokeSmoothing = p[Keys.STROKE_SMOOTHING] ?: 0.5f,
+            beautifyEnabled = p[Keys.BEAUTIFY_ENABLED] ?: true,
+            textModeTimeoutMs = p[Keys.TEXT_MODE_TIMEOUT] ?: 800L
         )
     }
 
@@ -83,34 +86,25 @@ class PenSettingsRepository(private val context: Context) {
         update(Keys.MIN_PEN_WIDTH, v.coerceIn(0.5f, 10f))
     suspend fun setMaxPenWidth(v: Float) =
         update(Keys.MAX_PEN_WIDTH, v.coerceIn(5f, 40f))
-    suspend fun setHandwritingModel(v: String) =
-        update(Keys.HANDWRITING_MODEL, v)
+    suspend fun setHandwritingModel(v: String) = update(Keys.HANDWRITING_MODEL, v)
+    suspend fun setHandwrittenFont(v: String) = update(Keys.HANDWRITTEN_FONT, v)
+    suspend fun setStrokeSmoothing(v: Float) =
+        update(Keys.STROKE_SMOOTHING, v.coerceIn(0f, 1f))
+    suspend fun setBeautifyEnabled(v: Boolean) = update(Keys.BEAUTIFY_ENABLED, v)
+    suspend fun setTextModeTimeout(v: Long) =
+        update(Keys.TEXT_MODE_TIMEOUT, v.coerceIn(200L, 3000L))
 
     private suspend fun <T> update(key: Preferences.Key<T>, value: T) {
         context.penSettingsStore.edit { it[key] = value }
     }
 
-    /** Android System → Developer Options → Show touches. */
     private fun readSystemShowTouches(): Boolean = try {
         Settings.System.getInt(context.contentResolver, Settings.System.SHOW_TOUCHES, 0) != 0
-    } catch (e: Exception) {
-        false
-    }
+    } catch (e: Exception) { false }
 
-    /**
-     * MIUI / HyperOS stores a "palm touch" toggle. Returns true if palm touch
-     * is OFF (i.e. user wants palm rejection), false if palm touch is ON,
-     * null if the setting can't be read (other OEMs).
-     *
-     * The key name is undocumented and may differ between MIUI versions; we
-     * try several known keys and tolerate failure.
-     */
     private fun readSystemPalmTouchOff(): Boolean? {
         val keys = listOf(
-            "miui_palm_touch",
-            "palm_touch",
-            "status_bar_palm_touch",
-            "pen_palm_rejection"
+            "miui_palm_touch", "palm_touch", "status_bar_palm_touch", "pen_palm_rejection"
         )
         for (k in keys) {
             val v = try {
@@ -118,7 +112,7 @@ class PenSettingsRepository(private val context: Context) {
             } catch (e: Exception) { null }
             if (v != null) {
                 return when (v.lowercase()) {
-                    "0", "false", "off" -> true   // palm touch OFF → user wants rejection
+                    "0", "false", "off" -> true
                     "1", "true", "on"  -> false
                     else -> null
                 }
