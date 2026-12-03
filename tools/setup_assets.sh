@@ -55,9 +55,16 @@ download_font "ofl/kalam/Kalam-Bold.ttf"    "kalam_bold.ttf"
 # Patrick Hand — even more casual
 download_font "ofl/patrickhand/PatrickHand-Regular.ttf" "patrickhand_regular.ttf"
 
+# Calligraphy scripts (SIL OFL 1.1 — licences in third_party/fonts/)
+download_font "ofl/dancingscript/DancingScript%5Bwght%5D.ttf" "dancingscript_regular.ttf"
+download_font "ofl/greatvibes/GreatVibes-Regular.ttf"         "greatvibes_regular.ttf"
+download_font "ofl/alexbrush/AlexBrush-Regular.ttf"           "alexbrush_regular.ttf"
+download_font "ofl/allura/Allura-Regular.ttf"                 "allura_regular.ttf"
+download_font "ofl/parisienne/Parisienne-Regular.ttf"         "parisienne_regular.ttf"
+download_font "ofl/pinyonscript/PinyonScript-Regular.ttf"     "pinyonscript_regular.ttf"
+
 echo
 echo "==> Done."
 echo "    1. Open Android Studio → File → Sync Project with Gradle Files."
-echo "    2. Edit app/src/main/java/com/lungan/noteapp/ui/theme/Type.kt"
-echo "       and switch Handwritten to FontFamily(Font(R.font.caveat_regular))."
+echo "    2. Pick a font in Settings → Typography (calligraphy fonts are listed first)."
 echo "    3. MathRenderer.kt will auto-use the bundled KaTeX assets now."

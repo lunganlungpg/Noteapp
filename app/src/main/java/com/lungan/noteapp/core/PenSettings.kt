@@ -30,7 +30,9 @@ data class PenSettings(
     val maxPenWidthPx: Float = 18f,
     val handwritingModel: String = "en",
     // New: typography + beautification
-    val handwrittenFont: String = "cursive",
+    val handwrittenFont: String = FontCatalog.DEFAULT_KEY,
+    /** Math-aware recognition: fixes operator confusions such as x+y → "xty". */
+    val mathRecognition: Boolean = true,
     val strokeSmoothing: Float = 0.5f,
     val beautifyEnabled: Boolean = true,
     val textModeTimeoutMs: Long = 800L,
@@ -55,6 +57,7 @@ class PenSettingsRepository(private val context: Context) {
         val BEAUTIFY_ENABLED = booleanPreferencesKey("beautify_enabled")
         val TEXT_MODE_TIMEOUT = longPreferencesKey("text_mode_timeout")
         val FOLLOW_SYSTEM_PEN = booleanPreferencesKey("follow_system_pen_settings")
+        val MATH_RECOGNITION = booleanPreferencesKey("math_recognition")
     }
 
     /** Live stream of OS/Xiaomi stylus settings and hardware capabilities. */
@@ -95,7 +98,8 @@ class PenSettingsRepository(private val context: Context) {
             minPenWidthPx = p[Keys.MIN_PEN_WIDTH] ?: 2f,
             maxPenWidthPx = p[Keys.MAX_PEN_WIDTH] ?: 18f,
             handwritingModel = p[Keys.HANDWRITING_MODEL] ?: "en",
-            handwrittenFont = p[Keys.HANDWRITTEN_FONT] ?: "cursive",
+            handwrittenFont = p[Keys.HANDWRITTEN_FONT] ?: FontCatalog.DEFAULT_KEY,
+            mathRecognition = p[Keys.MATH_RECOGNITION] ?: true,
             strokeSmoothing = p[Keys.STROKE_SMOOTHING] ?: 0.5f,
             beautifyEnabled = p[Keys.BEAUTIFY_ENABLED] ?: true,
             textModeTimeoutMs = p[Keys.TEXT_MODE_TIMEOUT] ?: 800L,
@@ -116,6 +120,7 @@ class PenSettingsRepository(private val context: Context) {
         update(Keys.MAX_PEN_WIDTH, v.coerceIn(5f, 40f))
     suspend fun setHandwritingModel(v: String) = update(Keys.HANDWRITING_MODEL, v)
     suspend fun setHandwrittenFont(v: String) = update(Keys.HANDWRITTEN_FONT, v)
+    suspend fun setMathRecognition(v: Boolean) = update(Keys.MATH_RECOGNITION, v)
     suspend fun setStrokeSmoothing(v: Float) =
         update(Keys.STROKE_SMOOTHING, v.coerceIn(0f, 1f))
     suspend fun setBeautifyEnabled(v: Boolean) = update(Keys.BEAUTIFY_ENABLED, v)

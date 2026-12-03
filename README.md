@@ -22,10 +22,12 @@ stored offline.
   mode (144 Hz on the Xiaomi Pad 8) so ink renders smoothly.
 - **Four paper styles** per notebook: Ruled, Grid, Dotted, Blank. Set when
   creating a notebook; the editor canvas honours it.
-- **Handwriting recognition** via ML Kit Digital Ink Recognition, piped through
-  `HandwritingPostProcessor` so symbols like `√ × ÷ π ²` and spoken-math phrases
-  like `square root`, `times`, `natural log` are mapped to evaluator-friendly
-  tokens (`sqrt * / pi ^2 ln`).
+- **Handwriting recognition** via ML Kit Digital Ink Recognition. The language
+  model downloads automatically on first use. Ink is split into lines, each
+  line is recognised separately, and in **math-aware mode** all ML Kit
+  candidates are re-ranked with stroke geometry (see below) before
+  `HandwritingPostProcessor` maps symbols such as `√ × ÷ π ²` and phrases such as
+  `square root`, `times` to evaluator tokens (`sqrt * / pi ^2`).
 - **Math rendering** with KaTeX inside a WebView. Loads KaTeX from bundled
   assets at `file:///android_asset/katex/` if present (run
   `tools/setup_assets.sh`); falls back to the jsDelivr CDN otherwise.
@@ -38,10 +40,49 @@ stored offline.
   "nice" grid steps (1/2/5 × 10^k) that adapt to the zoom level.
 - **Notebooks & notes** stored locally via Room (`noteapp.db`, v2).
 - **Export** to PDF / Markdown / LaTeX via Android `PdfDocument` and `FileProvider`.
-- **Handwritten typography** — uses the platform `Cursive` family by default.
-  Run `tools/setup_assets.sh` to fetch Caveat, Kalam, and Patrick Hand TTFs and
-  swap them in by editing `ui/theme/Type.kt`.
+- **Calligraphy typography** — recognised words and maths are shown in a
+  bundled calligraphy font (default **Dancing Script**; also Great Vibes, Alex
+  Brush, Allura, Parisienne, Pinyon Script), or a casual hand (Caveat, Kalam,
+  Patrick Hand). Pick one with a live preview in *Settings → Typography*.
+  All fonts are SIL OFL 1.1 (`third_party/fonts/`).
 - **Offline by default** — Room + on-device ML Kit model + bundled KaTeX.
+
+## Math-aware handwriting recognition
+
+ML Kit has no maths model; its text models carry a strong letter prior, so a
+hand-drawn `+` between letters is often read as `t` (`x+y` → `xty`). Noteapp
+adds the missing structure in `core/MathInk.kt`:
+
+1. **Line split** — strokes are grouped into lines by vertical overlap; each
+   line gets its own `WritingArea` and the text before the cursor as pre-context.
+2. **Symbol clusters** — strokes whose $x$-ranges overlap by $\ge 50\%$ of the
+   narrower one form one symbol.
+3. **Plus test** — a cluster $\{h, v\}$ is a `+` iff both strokes are straight
+   ($\lVert p_n - p_0\rVert / L \ge 0.85$), $h$ is within $30^\circ$ of horizontal and
+   $v$ within $30^\circ$ of vertical, $0.45 \le |h| / |v| \le 2.2$, and the chords
+   cross at $t_h \in [0.25, 0.75]$, $t_v \in [0.30, 0.70]$. A handwritten `t`
+   fails because its bar is short and crosses near the top of the stem.
+4. **Candidate ranking** — each ML Kit candidate is repaired with the plus
+   evidence and scored by
+   $S = S_{\text{math}} - 0.6\,r$, where $r$ is ML Kit's rank and
+   $S_{\text{math}}$ rewards operator–operand alternation and balanced
+   brackets, and penalises non-function letter runs.
+
+Turn it off in *Settings → Handwriting recognition* when writing prose.
+Covered by JVM tests in `app/src/test/.../MathInkTest.kt`
+(`./gradlew testDebugUnitTest`).
+
+### Why not another engine?
+
+| Engine | Maths quality | On-device | Cost |
+|---|---|---|---|
+| ML Kit Digital Ink (current) | text model only, needs the fixes above | yes | free |
+| MyScript iink SDK | purpose-built maths recogniser, LaTeX/MathML output | yes | commercial licence |
+| Mathpix API | strong | no (cloud) | paid per request |
+| Open research models (WAP, CoMER, PosFormer) | good on CROHME | needs TFLite port | free, heavy |
+
+`HandwritingRecognizer` is the single integration point, so MyScript iink can
+be swapped in later if a licence is obtained.
 
 ## Tested target hardware
 

@@ -2,7 +2,8 @@ name: Build and Upload APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ '**' ]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -21,6 +22,7 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: gradle
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -31,12 +33,29 @@ jobs:
             bash tools/setup_assets.sh
           fi
 
+      - name: Unit tests (math-ink geometry & ranking)
+        run: ./gradlew testDebugUnitTest --stacktrace
+
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Noteapp-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Create Release and Upload APK
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0-debug
           files: app/build/outputs/apk/debug/app-debug.apk
-          

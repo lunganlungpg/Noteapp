@@ -13,6 +13,9 @@ import com.lungan.noteapp.core.StrokeCodec
 import com.lungan.noteapp.data.NoteEntity
 import com.lungan.noteapp.data.NoteRepository
 import com.lungan.noteapp.data.PageEntity
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +66,23 @@ class NoteEditorViewModel(
     private var currentNoteId: Long = 0L
     private var notebookId: Long = 0L
 
+    /** Handwriting model download state, for a status hint in the editor. */
+    val modelState: StateFlow<HandwritingRecognizer.ModelState> = recognizer.modelState
+
+    /**
+     * Text produced from the page's ink by the last recognition pass. Ink mode
+     * re-recognises the whole page after each change, so we REPLACE this
+     * segment instead of appending — previously every stroke appended the full
+     * page text again ("x", "x+", "x+y" → three copies).
+     */
+    private var inkSegment: String = ""
+    private var inkJob: Job? = null
+
+    init {
+        // Fetch the model up front so the first stroke is recognised.
+        viewModelScope.launch { recognizer.ensureModelDownloaded() }
+    }
+
     fun load(noteId: Long, nbId: Long) {
         this.currentNoteId = noteId
         this.notebookId = nbId
@@ -86,12 +106,34 @@ class NoteEditorViewModel(
     }
 
     private fun loadPageIntoState(page: PageEntity) {
+        inkJob?.cancel()
+        inkSegment = ""
         _strokes.value = StrokeCodec.decode(page.strokesJson)
         _mathTextValue.value = TextFieldValue(
             text = page.rawText,
             selection = TextRange(page.rawText.length)
         )
         _result.value = page.lastResult
+        primeInkSegment(_strokes.value, page.rawText)
+    }
+
+    /**
+     * After loading a page, learn which suffix of its text came from its ink,
+     * so the next stroke replaces that suffix rather than duplicating it.
+     */
+    private fun primeInkSegment(pageStrokes: List<Stroke>, pageText: String) {
+        if (pageStrokes.isEmpty() || pageText.isBlank()) return
+        inkJob = viewModelScope.launch {
+            val recognized = runCatching { recognizer.recognize(pageStrokes) }.getOrDefault("")
+            ensureActive()
+            if (recognized.isNotBlank() && _mathTextValue.value.text.endsWith(recognized)) {
+                inkSegment = recognized
+            }
+        }
+    }
+
+    fun setMathMode(enabled: Boolean) {
+        recognizer.mathMode = enabled
     }
 
     fun setTitle(t: String) { _title.value = t }
@@ -121,13 +163,25 @@ class NoteEditorViewModel(
 
     fun onStrokesChanged(newStrokes: List<Stroke>) {
         _strokes.value = newStrokes
-        viewModelScope.launch {
+        saveCurrentPageToMemory()
+        inkJob?.cancel()
+        inkJob = viewModelScope.launch {
+            // Debounce: wait for a short pause in writing before recognising.
+            delay(INK_DEBOUNCE_MS)
             val recognized = runCatching { recognizer.recognize(newStrokes) }
                 .getOrDefault("")
-            if (recognized.isNotBlank()) {
-                val existing = _mathTextValue.value.text
-                val combined = if (existing.isBlank()) recognized
-                               else "$existing\n$recognized"
+            ensureActive() // a newer stroke superseded this pass
+            val existing = _mathTextValue.value.text
+            val base = if (inkSegment.isNotEmpty() && existing.endsWith(inkSegment)) {
+                existing.dropLast(inkSegment.length).trimEnd('\n')
+            } else existing
+            val combined = when {
+                recognized.isBlank() -> base
+                base.isBlank() -> recognized
+                else -> "$base\n$recognized"
+            }
+            inkSegment = recognized
+            if (combined != existing) {
                 _mathTextValue.value = TextFieldValue(
                     text = combined,
                     selection = TextRange(combined.length)
@@ -144,7 +198,9 @@ class NoteEditorViewModel(
      */
     fun onTextStroke(textStrokes: List<Stroke>) {
         viewModelScope.launch {
-            val recognized = runCatching { recognizer.recognize(textStrokes) }
+            val current = _mathTextValue.value
+            val before = current.text.substring(0, current.selection.min.coerceIn(0, current.text.length))
+            val recognized = runCatching { recognizer.recognize(textStrokes, preContext = before) }
                 .getOrDefault("")
             if (recognized.isNotBlank()) {
                 // Insert at cursor with a trailing space for natural word separation
@@ -158,6 +214,8 @@ class NoteEditorViewModel(
     }
 
     fun clearCanvas() {
+        inkJob?.cancel()
+        inkSegment = ""
         _strokes.value = emptyList()
         _mathTextValue.value = TextFieldValue("")
         _result.value = null
@@ -264,6 +322,10 @@ class NoteEditorViewModel(
                 }
             }
         }
+    }
+
+    companion object {
+        private const val INK_DEBOUNCE_MS = 450L
     }
 
     class Factory(private val context: Context) : ViewModelProvider.Factory {

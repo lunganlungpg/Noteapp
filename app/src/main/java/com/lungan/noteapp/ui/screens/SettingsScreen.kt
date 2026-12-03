@@ -217,6 +217,14 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
             item { SectionHeader("Handwriting recognition") }
             item {
+                SwitchRow(
+                    title = "Math-aware recognition",
+                    subtitle = "Reads crossed strokes as + (fixes x+y → xty) and prefers maths over words",
+                    checked = settings.mathRecognition,
+                    onChange = { scope.launch { repo.setMathRecognition(it) } }
+                )
+            }
+            item {
                 LanguageRow(
                     current = settings.handwritingModel,
                     onPick = { tag -> scope.launch { repo.setHandwritingModel(tag) } }
@@ -373,28 +381,52 @@ private fun FontRow(
     available: List<FontCatalog.FontEntry>,
     onPick: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
-    val current = available.firstOrNull { it.key == currentKey }?.displayName ?: currentKey
+    val currentEntry = available.firstOrNull { it.key == currentKey }
+    val currentFamily = remember(currentKey) { FontCatalog.resolve(context, currentKey) }
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Text("Handwritten font", style = HandwrittenBody, fontWeight = FontWeight.Medium)
+        Text("Recognised-text font", style = HandwrittenBody, fontWeight = FontWeight.Medium)
         Text(
-            "Run tools/setup_assets.sh to add Caveat, Kalam, Patrick Hand.",
+            "Words and maths you write are shown in this font. Calligraphy fonts are bundled.",
             style = HandwrittenBody.copy(fontSize = 14.sp)
         )
         Spacer(Modifier.height(4.dp))
         Box {
             OutlinedButton(onClick = { expanded = true }) {
-                Text(current)
+                Text(currentEntry?.displayName ?: currentKey)
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                available.forEach { entry ->
-                    DropdownMenuItem(
-                        text = { Text(entry.displayName) },
-                        onClick = { onPick(entry.key); expanded = false }
+                FontCatalog.Category.values().forEach { category ->
+                    val group = available.filter { it.category == category }
+                    if (group.isEmpty()) return@forEach
+                    Text(
+                        category.label,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        style = HandwrittenBody.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     )
+                    group.forEach { entry ->
+                        val family = remember(entry.key) { FontCatalog.resolve(context, entry.key) }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "${entry.displayName} — x + y = 12",
+                                    fontFamily = family,
+                                    fontSize = 22.sp
+                                )
+                            },
+                            onClick = { onPick(entry.key); expanded = false }
+                        )
+                    }
                 }
             }
         }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "The quick brown fox • x + y = 2πr",
+            fontFamily = currentFamily,
+            fontSize = 26.sp
+        )
     }
 }
 
@@ -404,7 +436,7 @@ private fun LanguageRow(current: String, onPick: (String) -> Unit) {
     val label = LANGS.firstOrNull { it.tag == current }?.label ?: current
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text("Recognition language", style = HandwrittenBody, fontWeight = FontWeight.Medium)
-        Text("The model is downloaded on first use after switching.", style = HandwrittenBody.copy(fontSize = 14.sp))
+        Text("The model downloads automatically on first use (about 20 MB).", style = HandwrittenBody.copy(fontSize = 14.sp))
         Spacer(Modifier.height(4.dp))
         Box {
             OutlinedButton(onClick = { expanded = true }) {

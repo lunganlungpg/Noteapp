@@ -76,6 +76,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lungan.noteapp.core.CloudExporter
 import com.lungan.noteapp.core.Exporter
 import com.lungan.noteapp.core.FontCatalog
+import com.lungan.noteapp.core.HandwritingRecognizer
 import com.lungan.noteapp.core.GithubTokenStore
 import com.lungan.noteapp.core.MathRenderer
 import com.lungan.noteapp.core.PenSettings
@@ -239,6 +240,10 @@ fun NoteEditorScreen(
     LaunchedEffect(penSettings.handwritingModel) {
         vm.setHandwritingLanguage(penSettings.handwritingModel)
     }
+    LaunchedEffect(penSettings.mathRecognition) {
+        vm.setMathMode(penSettings.mathRecognition)
+    }
+    val modelState by vm.modelState.collectAsState()
     LaunchedEffect(noteId, notebookId) {
         vm.load(noteId, notebookId)
     }
@@ -376,6 +381,17 @@ fun NoteEditorScreen(
                         "Write to insert",
                         style = HandwrittenBody.copy(fontSize = 13.sp, color = Ink.copy(alpha = 0.5f))
                     )
+                }
+                when (modelState) {
+                    HandwritingRecognizer.ModelState.DOWNLOADING -> Text(
+                        "Downloading handwriting model\u2026",
+                        style = HandwrittenBody.copy(fontSize = 13.sp, color = Ink.copy(alpha = 0.6f))
+                    )
+                    HandwritingRecognizer.ModelState.FAILED -> Text(
+                        "Handwriting model not downloaded \u2014 connect to the internet",
+                        style = HandwrittenBody.copy(fontSize = 13.sp, color = AccentRed)
+                    )
+                    else -> Unit
                 }
             }
 

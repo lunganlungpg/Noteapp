@@ -175,6 +175,14 @@ class PressureCanvasView @JvmOverloads constructor(
         return false
     }
 
+    /**
+     * Converts a MotionEvent uptime timestamp to wall-clock ms. Previously every
+     * batched (historical) point got the same timestamp, which hides writing
+     * speed from ML Kit and hurts recognition.
+     */
+    private fun wallClock(eventUptimeMs: Long): Long =
+        System.currentTimeMillis() - (android.os.SystemClock.uptimeMillis() - eventUptimeMs)
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         applyGestureExclusion()
@@ -209,7 +217,7 @@ class PressureCanvasView @JvmOverloads constructor(
                 if (textMode) textModeHandler.removeCallbacks(textModeRunnable)
                 val x = event.x
                 val y = event.y
-                val t = System.currentTimeMillis()
+                val t = wallClock(event.eventTime)
                 val p = normPressure(event.getPressure(0))
                 val tilt = if (tiltEnabled) axisValue(event, MotionEvent.AXIS_TILT, 0) else 0f
                 val orient = if (tiltEnabled) axisValue(event, MotionEvent.AXIS_ORIENTATION, 0) else 0f
@@ -226,7 +234,6 @@ class PressureCanvasView @JvmOverloads constructor(
             MotionEvent.ACTION_MOVE -> {
                 val s = currentStroke
                 if (s != null && !eraserActive) {
-                    val t = System.currentTimeMillis()
                     val added = ArrayList<Point>(event.historySize + 1)
                     for (i in 0 until event.historySize) {
                         val p = normPressure(event.getHistoricalPressure(i))
@@ -235,11 +242,11 @@ class PressureCanvasView @JvmOverloads constructor(
                         added.add(Point(
                             event.getHistoricalX(i),
                             event.getHistoricalY(i),
-                            t, p, tilt, orient
+                            wallClock(event.getHistoricalEventTime(i)), p, tilt, orient
                         ))
                     }
                     added.add(Point(
-                        event.x, event.y, t,
+                        event.x, event.y, wallClock(event.eventTime),
                         normPressure(event.pressure),
                         if (tiltEnabled) axisValue(event, MotionEvent.AXIS_TILT, 0) else 0f,
                         if (tiltEnabled) axisValue(event, MotionEvent.AXIS_ORIENTATION, 0) else 0f
@@ -256,7 +263,15 @@ class PressureCanvasView @JvmOverloads constructor(
                     eraseAt(event.x, event.y)
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_CANCEL -> {
+                // The system took the gesture (palm, edge swipe…): drop the
+                // partial stroke instead of committing a stray mark.
+                predictedPoints.clear()
+                if (eraserActive) onStrokesChanged?.invoke(strokes.toList())
+                currentStroke = null
+                eraserActive = eraserModeLocked
+            }
+            MotionEvent.ACTION_UP -> {
                 predictedPoints.clear()
                 if (eraserActive) {
                     onStrokesChanged?.invoke(strokes.toList())
