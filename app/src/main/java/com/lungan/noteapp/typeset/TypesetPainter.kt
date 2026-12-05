@@ -31,8 +31,9 @@ object FontCatalog {
 
 /** Draws [Laid] boxes on an Android canvas with a handwriting typeface. */
 class TypesetPainter(private val context: Context) {
-    private val typefaces = HashMap<String, Typeface>()
-    private val layouts = HashMap<String, Laid>()
+    // used from recognition threads and the UI thread
+    private val typefaces = java.util.concurrent.ConcurrentHashMap<String, Typeface>()
+    private val layouts = java.util.concurrent.ConcurrentHashMap<String, Laid>()
 
     fun typeface(key: String): Typeface = typefaces.getOrPut(key) {
         runCatching { ResourcesCompat.getFont(context, FontCatalog.byKey(key).res) }.getOrNull() ?: Typeface.DEFAULT

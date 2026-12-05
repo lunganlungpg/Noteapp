@@ -134,13 +134,13 @@ class InkCanvasView(context: Context, private val painter: TypesetPainter) : Vie
 
     private fun snap(p: Int) = Snap(p, pages[p].strokes, pages[p].items)
 
-    private fun commit(page: Int, strokes: List<Stroke>, items: List<PageItem> = pages[page].items) {
+    private fun commit(page: Int, strokes: List<Stroke>, items: List<PageItem> = pages[page].items, rebuild: Boolean = true) {
         val before = snap(page)
         pages[page].strokes = strokes; pages[page].items = items
         undo.addLast(Edit(before, snap(page))); if (undo.size > 200) undo.removeFirst()
         redo.clear(); notifyHistory()
         listener?.onPageChanged(page)
-        invalidateCache()
+        if (rebuild) invalidateCache() else invalidate()
     }
 
     fun undo(): Boolean {
@@ -391,8 +391,10 @@ class InkCanvasView(context: Context, private val painter: TypesetPainter) : Vie
             }
         }
         if (t == Tool.SHAPE && !holdSnapped) InkGeometry.snapShape(pts)?.let { stroke = stroke.copy(points = it.points); Haptics.perform(this, HapticKind.SNAP) }
-        commit(page, pages[page].strokes + stroke)
-        drawIntoCache(page, stroke)
+        // a new stroke is painted onto the cached page image instead of redrawing the page
+        val incremental = cacheValid && cacheOffX == offX && cacheOffY == offY && cacheScale == scale
+        commit(page, pages[page].strokes + stroke, rebuild = !incremental)
+        if (incremental) drawIntoCache(page, stroke)
         if (t == Tool.PEN || t == Tool.PENCIL) {
             recent.add(stroke)
             if (settings.liveMath) handler.postDelayed(idleRunnable, settings.liveMathDelayMs.toLong())
