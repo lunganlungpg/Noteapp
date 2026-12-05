@@ -41,8 +41,8 @@ data class SystemPenInfo(
     val animationsScale: Float = 1f
 ) {
     /** HyperOS codes: 1 pen/eraser, 2 previous tool, 3 quick menu, 4 undo. */
-    fun doubleTapAction(): PenAction? = (xiaomiDoubleTap as? SettingRead.Value)?.v?.let(::hyperOsAction)
-    fun squeezeAction(): PenAction? = (xiaomiSqueeze as? SettingRead.Value)?.v?.let(::hyperOsAction)
+    fun doubleTapAction(): PenAction? = (xiaomiDoubleTap as? SettingRead.Value)?.v?.let { hyperOsAction(it) }
+    fun squeezeAction(): PenAction? = (xiaomiSqueeze as? SettingRead.Value)?.v?.let { hyperOsAction(it) }
 
     private fun hyperOsAction(v: Int) = when (v) {
         0 -> PenAction.NONE
