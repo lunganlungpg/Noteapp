@@ -72,7 +72,7 @@ object SystemPen {
         SettingRead.Missing
     }
 
-    fun stylusDevices(): List<String> = InputDevice.getDeviceIds().mapNotNull { id ->
+    fun stylusDevices(): List<String> = InputDevice.getDeviceIds().toList().mapNotNull { id ->
         val d = InputDevice.getDevice(id) ?: return@mapNotNull null
         if (d.supportsSource(InputDevice.SOURCE_STYLUS) || d.supportsSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)) d.name else null
     }
