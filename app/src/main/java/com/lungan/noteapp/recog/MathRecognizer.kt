@@ -45,7 +45,7 @@ class MathRecognizer(private val classifier: SymbolClassifier) {
             return hs[hs.size / 2].coerceAtLeast(8f)
         }
 
-        private val MULTI_STROKE = setOf("+", "×", "=", "÷", "≤", "≥", "±", "π", "θ", "x", "y", "4", "5", "7", "i", "j", "t", "f", "k", "!", "→", "1", "A", "B", "d", "h", "n", "p", "a", "8")
+        private val MULTI_STROKE = setOf("[", "]", "(", ")", "{", "}", "+", "×", "=", "÷", "≤", "≥", "±", "π", "θ", "x", "y", "4", "5", "7", "i", "j", "t", "f", "k", "!", "→", "1", "A", "B", "d", "h", "n", "p", "a", "8")
     }
 
     private fun segment(strokes: List<Pair<Int, RStroke>>, ref: Float): List<Glyph> {
@@ -65,6 +65,10 @@ class MathRecognizer(private val classifier: SymbolClassifier) {
                 val sepScore = ((alone?.score ?: 0f) + (before?.score ?: 0f)) / 2
                 val geometricTie = Geo.crosses(g.last().second, s.second) || isDotFor(sb, gb, ref) ||
                     Geo.minDistance(g.map { it.second }, listOf(s.second)) < 0.12f * ref
+                // ")(" written back to back is the curvy x, never two brackets
+                val backToBack = before?.label in setOf(")", "]") && alone?.label in setOf("(", "[") && sb.left > gb.left &&
+                    Geo.minDistance(g.map { it.second }, listOf(s.second)) < 0.2f * ref && max(gb.height, sb.height) < 1.4f * ref
+                if (backToBack) { g.add(s); merged = true; break }
                 if (joint.label in MULTI_STROKE && (joint.score >= 0.8f * sepScore || geometricTie && joint.score >= 0.6f * sepScore)) {
                     g.add(s); merged = true; break
                 }
@@ -89,9 +93,19 @@ class MathRecognizer(private val classifier: SymbolClassifier) {
         val longBarG = gb.height < 0.3f * gb.width && gb.width > 1.6f * max(sb.width, 0.3f * ref)
         val longBarS = sb.height < 0.3f * sb.width && sb.width > 1.6f * max(gb.width, 0.3f * ref)
         // a fraction bar or a root never absorbs what is written over or under it
-        if ((longBarG || longBarS) && !(gb.height < 0.3f * gb.width && sb.height < 0.3f * sb.width)) return false
+        if ((longBarG || longBarS) && !(gb.height < 0.3f * gb.width && sb.height < 0.3f * sb.width)) {
+            // …except a short foot or cap that touches the stroke, as in a serifed 1 or a 5's top bar
+            val bar = if (longBarG) gb else sb; val other = if (longBarG) sb else gb
+            if (!(bar.width < 1.3f * other.height && Geo.minDistance(g, listOf(s)) < 0.1f * ref)) return false
+        }
         if (gb.width > 1.4f * ref && gb.height > 0.6f * ref && sb.left > gb.left + 0.3f * gb.width) return false
-        if (gb.height > 2.2f * ref || sb.height > 2.2f * ref) return Geo.crosses(g.last(), s)
+        if (gb.height > 2.2f * ref || sb.height > 2.2f * ref) {
+            // serifs of a tall bracket touch the ends of the upright
+            val tall = if (gb.height > sb.height) gb else sb; val small = if (tall === gb) sb else gb
+            val nearEnd = small.cy < tall.top + 0.2f * tall.height || small.cy > tall.bottom - 0.2f * tall.height
+            if (small.height < 0.35f * tall.height && nearEnd && Geo.minDistance(g, listOf(s)) < 0.25f * ref) return true
+            return Geo.crosses(g.last(), s)
+        }
         if (isDotFor(sb, gb, ref) || isDotFor(gb, sb, ref)) return true
         if (Geo.crosses(g.last(), s)) return true
         val vGap = max(0f, max(gb.top, sb.top) - min(gb.bottom, sb.bottom))
@@ -113,10 +127,13 @@ class MathRecognizer(private val classifier: SymbolClassifier) {
                 val idx = ArrayList<Int>(); var cur: Int? = start
                 while (cur != null && idx.size < f.length) { idx.add(cur); cur = if (idx.size < f.length) rightOf(cur) else null }
                 if (idx.size < f.length || idx.any { it in used }) continue
+                // only when the letters are plausible and most of them were already read as letters,
+                // so "4x" is never turned into "ln"
                 val ok = f.indices.all { k ->
                     val want = f[k].toString()
-                    out[idx[k]].candidates.take(4).any { it.label == want || (want == "l" && it.label == "1") || (want == "i" && it.label == "1") }
-                }
+                    val top = out[idx[k]].confidence
+                    out[idx[k]].candidates.take(3).any { (it.label == want || (want == "l" && it.label == "1") || (want == "i" && it.label == "1")) && it.score >= 0.7f * top }
+                } && f.indices.count { k -> out[idx[k]].label.firstOrNull()?.isLetter() == true } * 2 > f.length
                 if (ok) { f.indices.forEach { k -> out[idx[k]] = out[idx[k]].relabel(f[k].toString()) }; used.addAll(idx) }
             }
         }
@@ -210,9 +227,10 @@ class Layout(private val ref: Float) {
         var els = input
         for (op in els.filter { it is El.G && it.label in setOf("Σ", "∫", "∏") }) {
             val b = op.box
-            val near = { e: El -> e !== op && e.box.cx > b.left - 0.4f * b.width && e.box.cx < b.right + 0.4f * b.width }
-            val upper = els.filter { near(it) && it.box.bottom <= b.top + 0.15f * b.height && b.top - it.box.bottom < 1.2f * ref }
-            val lower = els.filter { near(it) && it.box.top >= b.bottom - 0.15f * b.height && it.box.top - b.bottom < 1.2f * ref }
+            // limits are often written a little to the left of the sign's foot or right of its head
+            val near = { e: El -> e !== op && e.box.cx > b.left - 0.9f * b.width - 0.5f * ref && e.box.cx < b.right + 0.9f * b.width + 0.3f * ref }
+            val upper = els.filter { near(it) && it.box.cy < b.top + 0.12f * b.height && b.top - it.box.bottom < 1.2f * ref }
+            val lower = els.filter { near(it) && it.box.cy > b.bottom - 0.12f * b.height && it.box.top - b.bottom < 1.2f * ref }
             if (upper.isEmpty() && lower.isEmpty()) continue
             val sym = (op as El.G).label
             val node = MNode.Big(sym, lower.takeIf { it.isNotEmpty() }?.let { row(structure(it)) }, upper.takeIf { it.isNotEmpty() }?.let { row(structure(it)) })
@@ -286,7 +304,7 @@ class Layout(private val ref: Float) {
         val out = ArrayList<Float>()
         var right = spans.first().second
         for ((l, r) in spans.drop(1)) {
-            if (l - right > 0.7f * ref) out.add((l + right) / 2)
+            if (l - right > 0.42f * ref) out.add((l + right) / 2)
             right = max(right, r)
         }
         return out
@@ -298,7 +316,12 @@ class Layout(private val ref: Float) {
         val sorted = els.sortedBy { it.box.top }
         val bands = ArrayList<Pair<Box, MutableList<El>>>()
         for (e in sorted) {
-            val hit = bands.indexOfFirst { (b, _) -> b.yOverlap(e.box) > 0.25f * min(b.height, e.box.height).coerceAtLeast(1f) }
+            val hit = bands.indexOfFirst { (b, members) ->
+                b.yOverlap(e.box) > 0.25f * min(b.height, e.box.height).coerceAtLeast(1f) ||
+                    // a small mark just above or below a symbol (prime, high exponent) belongs to its line
+                    (min(e.box.height, b.height) < 0.6f * max(e.box.height, b.height) && max(b.top - e.box.bottom, e.box.top - b.bottom) < 0.35f * ref &&
+                        members.any { m -> e.box.left - m.box.right < 0.6f * ref && m.box.left - e.box.right < 0.6f * ref })
+            }
             if (hit >= 0) { val (b, l) = bands[hit]; l.add(e); bands[hit] = b.union(e.box) to l }
             else bands.add(e.box to mutableListOf(e))
         }
@@ -349,9 +372,12 @@ class Layout(private val ref: Float) {
                     while (j < els.size) {
                         val x = els[j]
                         val near = group.isEmpty() || x.box.left - group.maxOf { it.box.right } < 0.8f * ref
+                        val op = x is El.G && Templates.shape(x.label) == Templates.Shape.OPERATOR
+                        // an operator continues a superscript only while it stays small (x^{n+1}, not x² + 3)
+                        if (op && group.isNotEmpty() && x.box.height > 0.45f * c.h) break
                         if (near && ((sup && isSup(x)) || (sub && isSub(x)))) { group.add(x); j++ } else break
                     }
-                    val scriptNode = row(structure(group))
+                    val scriptNode = if (sup && isPrime(group, c)) MNode.op("′") else row(structure(preferDigits(group)))
                     val prev = items[baseNodeIndex]
                     items[baseNodeIndex] = attach(prev, scriptNode, sup)
                     i = j
@@ -367,10 +393,42 @@ class Layout(private val ref: Float) {
         return MNode.Row(mergeFunctionNames(items))
     }
 
+    /** A short slanted tick at the top right: a prime (A′ = transpose, f′). */
+    private fun isPrime(group: List<El>, c: Core): Boolean {
+        val g = group.singleOrNull() as? El.G ?: return false
+        if (g.g.strokes.size != 1 || g.box.height > 0.55f * c.h) return false
+        val s = g.g.strokes[0]
+        val dx = s.last().x - s.first().x; val dy = s.last().y - s.first().y
+        val slant = Math.toDegrees(atan2(abs(dx).toDouble(), abs(dy).toDouble()))
+        val straightTick = Geo.straightness(Geo.simplify(s, 0.15f * max(g.box.width, g.box.height))) > 0.85f
+        return straightTick && slant in 10.0..65.0
+    }
+
+    /** In exponents, a symbol that might be a digit usually is (x², not xᵛ). */
+    private fun preferDigits(group: List<El>): List<El> = group.map { e ->
+        if (e !is El.G) return@map e
+        val top = e.g.candidates.firstOrNull() ?: return@map e
+        if (top.label.length != 1 || !top.label[0].isLetter() || top.label in setOf("n", "x", "k", "t", "i", "m", "a", "b", "c", "e", "T", "y")) return@map e
+        val digit = e.g.candidates.firstOrNull { it.label.length == 1 && it.label[0].isDigit() && it.score >= 0.55f * top.score } ?: return@map e
+        El.G(e.g.relabel(digit.label))
+    }
+
     private fun attach(base: MNode, script: MNode, sup: Boolean): MNode = when (base) {
         is MNode.Big -> if (sup) base.copy(upper = script) else base.copy(lower = script)
         is MNode.Scripts -> if (sup && base.sup == null) base.copy(sup = script) else if (!sup && base.sub == null) base.copy(sub = script) else MNode.Scripts(base, if (sup) null else script, if (sup) script else null)
         else -> MNode.Scripts(base, if (sup) null else script, if (sup) script else null)
+    }
+
+    /** A digit on the same line, whatever its size: "3 x 6" between digits means times. */
+    private fun isNumNear(x: El?, e: El) = x is El.G && x.label.length == 1 && x.label[0].isDigit() && abs(x.box.cy - e.box.cy) < 0.8f * ref &&
+        x.box.height > 0.6f * ref
+
+    /** Something that can sit either side of a multiplication sign: a digit, or a bracket facing the sign. */
+    private fun isOperand(x: El?, e: El, left: Boolean): Boolean {
+        if (x is El.N) return x.big == null && abs(x.box.cy - e.box.cy) < 0.8f * ref
+        if (x !is El.G) return false
+        val l = x.label
+        return isNumNear(x, e) || (left && l == ")") || (!left && l == "(")
     }
 
     private fun toNode(e: El, prev: El?, next: El?, prevNode: MNode?): MNode {
@@ -381,7 +439,8 @@ class Layout(private val ref: Float) {
         return when {
             l.length == 1 && l[0].isDigit() -> MNode.num(l)
             l == "." -> if (isNum(prev) && isNum(next) && e.box.cy > (prev!!.box.top + 0.6f * prev.box.height)) MNode.op(".") else MNode.op("·")
-            l == "x" && isNum(prev) && isNum(next) -> MNode.op("×")
+            (l == "x" || l == "×") && isOperand(prev, e, true) && isOperand(next, e, false) -> MNode.op("×")
+            l == "×" -> MNode.id("x")
             l == "∫" || l == "Σ" || l == "∏" -> MNode.Big(l, null, null)
             l in setOf("(", "[", "{") -> MNode.Tok(l, MNode.Kind.OPEN)
             l in setOf(")", "]", "}") -> MNode.Tok(l, MNode.Kind.CLOSE)

@@ -288,7 +288,8 @@ object Semantics {
                     }
                     if (v != null) {
                         if (atEnd()) throw MathError("Write what to differentiate after d/d$v")
-                        val body = if (peek()?.let { it is MNode.Tok && it.kind == Kind.OPEN } == true) postfix() else term()
+                        // d/dx (…) applies to the bracket; without brackets it applies to everything that follows
+                        val body = if (peek()?.let { it is MNode.Tok && it.kind == Kind.OPEN } == true) postfix() else expr()
                         return Expr.Deriv(body, v, order)
                     }
                 }
@@ -322,7 +323,8 @@ object Semantics {
             return if (s.sup != null) {
                 val sup = s.sup
                 // prime marks: f′ is not a power
-                if (sup is MNode.Tok && sup.text in setOf("′", "'")) throw MathError("Derivative marks (′) are not supported; write d/dx")
+                // A′ is the transpose of a matrix (for functions write d/dx)
+                if (sup is MNode.Tok && sup.text in setOf("′", "'")) return Expr.call("transpose", base)
                 Expr.pow(base, expr(sup))
             } else base
         }

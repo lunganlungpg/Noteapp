@@ -207,7 +207,7 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
         // live maths status
         if (settings.liveMath) {
             Surface(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(16.dp), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
-                Text("Live maths on: write  2+3 =  and tap the answer", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                Text("Live maths: write  6+1=   2x+3=7   A⁻¹=   d/dx x²=  · tap an answer to keep it, tap ? to fix", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
             }
         }
 

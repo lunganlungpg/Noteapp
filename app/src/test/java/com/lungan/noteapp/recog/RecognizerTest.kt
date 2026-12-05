@@ -151,6 +151,62 @@ class RecognizerTest {
         assertEquals(55.0, v, 1e-9)
     }
 
+
+    /** A free-hand stroke through the given points (x, y pairs). */
+    private fun Writer.line(vararg xy: Float): Writer {
+        val pts = ArrayList<Pt>()
+        var t0 = (strokes.lastOrNull()?.last()?.t ?: 0L) + 120
+        for (i in 0 until xy.size / 2 - 1) for (k in 0..10) {
+            pts.add(Pt(xy[2 * i] + (xy[2 * i + 2] - xy[2 * i]) * k / 10 + (rnd.nextFloat() - 0.5f) * 1.5f, xy[2 * i + 1] + (xy[2 * i + 3] - xy[2 * i + 1]) * k / 10 + (rnd.nextFloat() - 0.5f) * 1.5f, t0)); t0 += 8
+        }
+        strokes.add(pts); return this
+    }
+
+    @Test fun plusIsNeverReadAsT() {
+        // as in "6+1=", "7+4=", "99+1=": bar first, then the upright, crossing near the middle
+        for (seed in 1..12) {
+            val w = Writer(seed)
+            w.put("6", 0f, 0f, 0.7f * H, H)
+            val tilt = (seed % 5 - 2) * 2f
+            w.line(1.1f * H, 0.5f * H, 1.9f * H, 0.45f * H)                                   // bar
+            w.line(1.5f * H + tilt, 0.1f * H + seed % 3 * 2f, 1.5f * H - tilt, 0.95f * H)      // upright
+            w.put("1", 2.3f * H, 0f, 0.25f * H, H, 0)
+            w.put("=", 2.9f * H, 0.3f * H, 0.6f * H, 0.4f * H)
+            assertEquals("seed $seed", "6+1=", latex(w))
+        }
+    }
+
+    @Test fun curvyXInExpressions() {
+        // the )( style x: "3x + y ="
+        val w = Writer(4)
+        w.put("3", 0f, 0f, 0.7f * H, H)
+        w.put("x", 0.9f * H, 0.3f * H, 0.7f * H, 0.7f * H, 3)
+        w.line(1.9f * H, 0.6f * H, 2.6f * H, 0.6f * H); w.line(2.25f * H, 0.25f * H, 2.25f * H, 0.95f * H)
+        w.put("y", 2.9f * H, 0.3f * H, 0.65f * H, H)
+        w.put("=", 3.8f * H, 0.35f * H, 0.6f * H, 0.4f * H)
+        assertEquals("3x+y=", latex(w))
+    }
+
+    @Test fun primeMeansTranspose() {
+        val w = Writer(6)
+        w.put("A", 0f, 0f, 0.8f * H, H)
+        w.line(0.95f * H, -0.35f * H, 0.82f * H, 0.05f * H) // the ′ tick
+        w.put("=", 1.4f * H, 0.35f * H, 0.6f * H, 0.4f * H)
+        assertEquals("A^{'}=", latex(w))
+    }
+
+    @Test fun bracketsDrawnInPieces() {
+        // ] drawn as a top hook, an upright and a separate foot
+        val w = Writer(8)
+        w.put("[", 0f, 0f, 0.4f * H, 2.8f * H)
+        w.put("2", 0.7f * H, 0.2f * H, 0.7f * H, H); w.put("3", 2.0f * H, 0.2f * H, 0.7f * H, H)
+        w.put("4", 0.7f * H, 1.6f * H, 0.7f * H, H, 0); w.put("5", 2.0f * H, 1.6f * H, 0.7f * H, H)
+        w.line(3.0f * H, 0f, 3.4f * H, -0.05f * H)
+        w.line(3.4f * H, -0.05f * H, 3.45f * H, 2.8f * H)
+        w.line(3.0f * H, 2.85f * H, 3.42f * H, 2.8f * H)
+        assertEquals("\\begin{bmatrix}2&3\\\\4&5\\end{bmatrix}", latex(w))
+    }
+
     @Test fun personalSamplesWin() {
         // a user who writes "+" as a tilted cross gets "+" rather than "×" once calibrated
         val tilted = Writer(1).put("×", 0f, 0f, H, H).strokes

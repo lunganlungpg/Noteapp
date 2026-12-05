@@ -48,7 +48,8 @@ class SymbolClassifier(personal: List<Sample> = emptyList(), private val externa
         }
 
         // 1. geometry that templates handle poorly
-        geometric(strokes, box, refHeight)?.let { (label, s) -> vote(label, s, "shape") }
+        val geo = geometric(strokes, box, refHeight)
+        geo?.let { (label, s) -> vote(label, s, "shape") }
 
         // 2. template matching
         if (size > 0.12f * refHeight || strokes.size > 1) {
@@ -74,7 +75,7 @@ class SymbolClassifier(personal: List<Sample> = emptyList(), private val externa
             val alts = runCatching { ext.recognize(strokes) }.getOrDefault(emptyList())
             alts.take(5).forEachIndexed { rank, text ->
                 val label = normalizeExternal(text) ?: return@forEachIndexed
-                val s = 0.9f - 0.12f * rank
+                val s = 0.85f - 0.12f * rank
                 // combine rather than replace: agreement between the two sources wins
                 val prev = scores[label] ?: 0f
                 scores[label] = max(prev, s) + 0.25f * min(prev, s)
@@ -82,6 +83,13 @@ class SymbolClassifier(personal: List<Sample> = emptyList(), private val externa
             }
         }
 
+        // integral signs are tall; a short stroke that happens to look like one is something else
+        if (box.height < 1.5f * refHeight) scores.remove("∫")
+        // confident geometry (a clean +, =, ×, bracket, root…) is not overruled by letter guesses
+        if (geo != null && geo.second >= 0.9f) {
+            val best = scores.values.maxOrNull() ?: 0f
+            scores[geo.first] = max(best + 0.01f, scores[geo.first] ?: 0f); sources[geo.first] = "shape"
+        }
         return scores.entries.sortedByDescending { it.value }.take(6).map { Candidate(it.key, it.value, sources[it.key] ?: "") }
     }
 
@@ -112,6 +120,8 @@ class SymbolClassifier(personal: List<Sample> = emptyList(), private val externa
                 if (top.x > box.cx && bottom.x < box.cx) return "∫" to 0.85f
             }
         }
+        if (strokes.size == 2) cross(strokes)?.let { return it }
+        if (strokes.size in 2..4 && h > 1.8f * w && h > 1.3f * ref) multiBracket(strokes, box)?.let { return it }
         if (strokes.size == 2) {
             val a = Box.of(strokes[0]); val b = Box.of(strokes[1])
             val flatA = a.height < 0.3f * a.width && Geo.straightness(Geo.simplify(strokes[0], 0.08f * a.width)) > 0.88f
@@ -119,6 +129,62 @@ class SymbolClassifier(personal: List<Sample> = emptyList(), private val externa
             if (flatA && flatB && a.xOverlap(b) > 0.5f * min(a.width, b.width) && abs(a.cy - b.cy) < 1.2f * max(a.width, b.width)) return "=" to 0.95f
         }
         return null
+    }
+
+    private fun straight(s: RStroke): Boolean {
+        val b = Box.of(s)
+        return Geo.straightness(Geo.simplify(s, 0.1f * max(b.width, b.height))) > 0.86f
+    }
+
+    /** Direction of a stroke in degrees from horizontal, 0..180. */
+    private fun angle(s: RStroke): Float {
+        val a = s.first(); val b = s.last()
+        var d = Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat()
+        if (d < 0) d += 180f
+        return d
+    }
+
+    /**
+     * Two straight crossing strokes: "+" when one is horizontal and one vertical and they
+     * cross near their middles; "×" when both are diagonal. A "t" has its bar near the top
+     * and usually a curved tail, so it does not pass these tests.
+     */
+    private fun cross(strokes: List<RStroke>): Pair<String, Float>? {
+        val (s1, s2) = strokes
+        if (!straight(s1) || !straight(s2) || !Geo.crosses(s1, s2)) return null
+        val a1 = angle(s1); val a2 = angle(s2)
+        fun horiz(a: Float) = a < 25f || a > 155f
+        fun vert(a: Float) = abs(a - 90f) < 25f
+        val (hs, vs) = when {
+            horiz(a1) && vert(a2) -> s1 to s2
+            horiz(a2) && vert(a1) -> s2 to s1
+            else -> null to null
+        }
+        if (hs != null && vs != null) {
+            val hb = Box.of(hs); val vb = Box.of(vs)
+            // where the bar crosses the upright, as a fraction of the upright's height
+            val at = (hb.cy - vb.top) / max(vb.height, 1f)
+            val mid = (vb.cx - hb.left) / max(hb.width, 1f)
+            return if (at in 0.2f..0.8f && mid in 0.15f..0.85f && hb.width > 0.45f * vb.height) "+" to 0.97f else null
+        }
+        // a diagonal cross is ambiguous (x or ×); the layout decides from its neighbours
+        return null
+    }
+
+    /** A bracket drawn as an upright plus separate serifs at its ends. */
+    private fun multiBracket(strokes: List<RStroke>, box: Box): Pair<String, Float>? {
+        val stem = strokes.maxByOrNull { Box.of(it).height } ?: return null
+        val sb = Box.of(stem)
+        if (sb.height < 0.8f * box.height) return null
+        val others = strokes.filter { it !== stem }
+        if (others.any { val b = Box.of(it); b.height > 0.35f * box.height }) return null
+        val rightOfStem = others.flatten().count { it.x > sb.cx }
+        val leftOfStem = others.flatten().size - rightOfStem
+        return when {
+            rightOfStem > 2 * leftOfStem -> "[" to 0.9f
+            leftOfStem > 2 * rightOfStem -> "]" to 0.9f
+            else -> null
+        }
     }
 
     /**
