@@ -10,11 +10,14 @@ import androidx.core.content.res.ResourcesCompat
 import com.lungan.noteapp.R
 import com.lungan.noteapp.math.MNode
 
-data class FontInfo(val key: String, val name: String, val res: Int, val mathFriendly: Boolean, val note: String)
+/** A handwriting font: bundled ([res]) or added by the user ([file]). */
+data class FontInfo(val key: String, val name: String, val res: Int, val mathFriendly: Boolean, val note: String, val file: String? = null) {
+    val isUser get() = file != null
+}
 
-/** The handwriting and calligraphy fonts bundled with the app (all SIL Open Font License). */
+/** The bundled handwriting and calligraphy fonts (all SIL Open Font License) plus the user's own. */
 object FontCatalog {
-    val all = listOf(
+    val bundled = listOf(
         FontInfo("caveat", "Caveat", R.font.caveat_regular, true, "Natural, quick handwriting. Best for maths."),
         FontInfo("kalam", "Kalam", R.font.kalam_regular, true, "Rounded, very legible handwriting."),
         FontInfo("patrickhand", "Patrick Hand", R.font.patrickhand_regular, true, "Neat print, like a careful student."),
@@ -26,7 +29,12 @@ object FontCatalog {
         FontInfo("pinyonscript", "Pinyon Script", R.font.pinyonscript_regular, false, "Classic engraved script.")
     )
 
-    fun byKey(k: String) = all.firstOrNull { it.key == k } ?: all[0]
+    /** Fonts the user added; kept in step by [UserFonts]. */
+    val user = kotlinx.coroutines.flow.MutableStateFlow<List<FontInfo>>(emptyList())
+
+    val all: List<FontInfo> get() = bundled + user.value
+
+    fun byKey(k: String) = all.firstOrNull { it.key == k } ?: bundled[0]
 }
 
 /** Draws [Laid] boxes on an Android canvas with a handwriting typeface. */
@@ -36,7 +44,14 @@ class TypesetPainter(private val context: Context) {
     private val layouts = java.util.concurrent.ConcurrentHashMap<String, Laid>()
 
     fun typeface(key: String): Typeface = typefaces.getOrPut(key) {
-        runCatching { ResourcesCompat.getFont(context, FontCatalog.byKey(key).res) }.getOrNull() ?: Typeface.DEFAULT
+        val f = FontCatalog.byKey(key)
+        runCatching { if (f.file != null) Typeface.createFromFile(f.file) else ResourcesCompat.getFont(context, f.res) }.getOrNull() ?: Typeface.DEFAULT
+    }
+
+    /** Drops cached shapes for a font that was removed or replaced. */
+    fun forget(key: String) {
+        typefaces.remove(key)
+        layouts.keys.removeAll { it.endsWith("|$key") }
     }
 
     private fun paintFor(font: String) = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = typeface(font) }

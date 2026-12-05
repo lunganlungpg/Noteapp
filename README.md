@@ -1,11 +1,11 @@
-# Noteapp 3.0
+# Noteapp 3.2
 
 **Doodle maths with a pen. Google Gemini reads it and solves it; Noteapp rewrites it in beautiful handwriting fonts.**
 
 A native Android tablet notebook (Kotlin, Jetpack Compose) built for stylus work on the Xiaomi Pad 8 with the Focus Pen Pro, and for any Android tablet with an active pen (Samsung S Pen, USI 2.0 pens).
 
 [![Build and test](https://github.com/lunganlungpg/Noteapp/actions/workflows/build-apk.yml/badge.svg)](https://github.com/lunganlungpg/Noteapp/actions/workflows/build-apk.yml)
-[![Download APK](https://img.shields.io/badge/download-APK-1D2B44)](https://github.com/lunganlungpg/Noteapp/releases/tag/v3.1-debug)
+[![Download APK](https://img.shields.io/badge/download-APK-1D2B44)](https://github.com/lunganlungpg/Noteapp/releases/tag/v3.2-debug)
 
 ---
 
@@ -18,7 +18,8 @@ A native Android tablet notebook (Kotlin, Jetpack Compose) built for stylus work
 | 📳 **Haptics** | Ticks on tool changes and erasing, a click when a shape snaps, confirmation when maths is accepted. Follows the system touch-feedback setting |
 | 🧠 **Reads handwritten maths with Gemini** | Fractions, powers, √, ∫ with limits, Σ, lim, matrices, cursive letters, several lines at once |
 | ⚡ **Live maths** | Write `12 × 7 =` and Gemini's answer appears in calligraphy; tap it to keep it. Values, matrices and equations anywhere on the page are used |
-| 🪄 **Handwriting correction** | Lasso your scribble → *Replace ink with neat version* rewrites it, aligned like LaTeX, in Caveat, Kalam, Dancing Script, Great Vibes and more |
+| 🪄 **Doodle → calligraphy** | Lasso any handwriting → **Calligraphy**: Gemini reads it (words or maths, with optional spelling fix), every font previews *your* words, and it replaces the doodle or goes below it. Tap typeset writing → *Change font or words…* |
+| 🔤 **Your own fonts** | Add any `.ttf` / `.otf` (your handwriting font or a calligraphy font) from the font picker; mark it *Use for maths* to typeset answers in it |
 | ➗ **Plays with the maths** | Solve, simplify, expand, factor, differentiate, integrate, limits, Taylor series, plots, matrices, statistics tests and ANOVA, with worked steps |
 | ✨ **Smart ink** | Scribble over ink to erase it; draw a line, circle, triangle or box and hold still to snap it perfect |
 | 📄 **Notebooks** | Covers, grid/ruled/dotted/blank paper, continuous pages, pinch zoom, search, PDF export |
@@ -55,7 +56,9 @@ flowchart LR
 
 * **Context-aware:** Gemini sees the whole page, so `x = 3, y = 4` written anywhere makes a later `x + y =` work, `A = [1 2; 3 4]` makes `|A| =`, `A⁻¹ =`, `adj A =` work, and two equations followed by `x =` solve the system.
 * **Setup:** get a free key at [Google AI Studio](https://aistudio.google.com) → *Get API key*, then paste it in **Settings → Gemini** and press **Test**. The key is encrypted with the Android Keystore and only leaves the tablet in the request header to Google; it is never in the code or the repository.
-* **Model:** `gemini-3.8-flash` by default; *Test* lists every model your key can use.
+* **Models:** `gemini-3.5-flash-lite` (default, fastest) or `gemini-4-hydrogen` (higher accuracy for calculus and matrices), switchable from the gear button in any note. Tapping a `?` retries once with `gemini-4-hydrogen` and the whole page.
+* **Trigger:** when the last two strokes form an `=` (both flat, similar width, stacked) and the pen rests for 800 ms, the equation (strokes overlapping the `=` vertically, grown for fractions, integrals and matrices) is cropped onto white with 24 px padding and sent with the page above it as context. The reply follows a fixed JSON contract: `{"solved", "answer_text", "is_matrix", "matrix_rows", "error"}`.
+* **Answers:** a pulsing `?` while waiting, then a light-grey preview after the `=`; tap it to keep it in dark ink (that equation is then locked). Erasing any stroke of the equation removes its preview.
 * **Limits:** the free tier has per-minute and per-day request limits. Live maths only calls Gemini for lines ending in `=`, one request at a time; if the limit is hit, the `?` says so and a tap retries.
 * **Privacy:** images of the ink you ask about (and the page around it) are sent to Google. On the free tier Google may use them to improve its products.
 
@@ -75,6 +78,10 @@ Version 1 could not see the pen's system settings, for two reasons that 2.0 fixe
 | Two-finger tap / three-finger tap | undo / redo |
 | Scribble over ink | erase it |
 | Draw a shape and hold | snap it |
+
+## Installing updates
+
+Every build is signed with the same debug key (`app/debug.keystore`, debug builds only), so new versions install over old ones. Builds before 3.2 used a random key per build: uninstall that version once before installing 3.2.
 
 ## Build and run
 

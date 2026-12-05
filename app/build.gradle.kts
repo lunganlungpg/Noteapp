@@ -14,10 +14,21 @@ android {
         applicationId = "com.lungan.noteapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "3.1"
+        versionCode = 6
+        versionName = "3.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+    }
+
+    // One fixed debug key for every build, so each new APK installs as an update over the last one.
+    // (CI runners otherwise make a fresh random debug key per build, and Android refuses the update.)
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {

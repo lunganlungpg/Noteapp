@@ -27,18 +27,16 @@ object InkImage {
 
     private fun png(b: Bitmap): ByteArray = ByteArrayOutputStream().use { out -> b.compress(Bitmap.CompressFormat.PNG, 100, out); b.recycle(); out.toByteArray() }
 
-    /** The strokes of one expression, cropped with a margin; the writing is scaled so symbols are ~90 px tall. */
-    fun crop(strokes: List<RStroke>, ref: Float): ByteArray {
+    /** The strokes of one expression on white, high-contrast black ink, 24 px padding; symbols scaled to ~90 px tall. */
+    fun crop(strokes: List<RStroke>, ref: Float, padPx: Int = 24): ByteArray {
         val box = Box.ofStrokes(strokes)
-        val margin = 0.6f * ref
-        var scale = 90f / max(ref, 1f)
-        val w0 = (box.width + 2 * margin); val h0 = (box.height + 2 * margin)
-        scale = min(scale, 1600f / max(w0, h0))
-        val w = max(32, (w0 * scale).toInt()); val h = max(32, (h0 * scale).toInt())
+        val scale = min(90f / max(ref, 1f), 1600f / max(max(box.width, box.height), 1f))
+        val w = max(32, (box.width * scale).toInt() + 2 * padPx); val h = max(32, (box.height * scale).toInt() + 2 * padPx)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp); c.drawColor(Color.WHITE)
         val p = paint(max(2.5f, 0.06f * ref * scale))
-        for (s in strokes) c.drawPath(path(s, scale, box.left - margin, box.top - margin), p)
+        val pad = padPx / scale
+        for (s in strokes) c.drawPath(path(s, scale, box.left - pad, box.top - pad), p)
         return png(bmp)
     }
 

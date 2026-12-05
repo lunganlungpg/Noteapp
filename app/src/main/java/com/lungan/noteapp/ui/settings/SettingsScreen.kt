@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,13 +37,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import com.lungan.noteapp.typeset.FontCatalog
+import com.lungan.noteapp.ui.fonts.FontGallery
+import com.lungan.noteapp.ui.fonts.FontSample
 import com.lungan.noteapp.ui.math.MathText
 import com.lungan.noteapp.math.TextParser
 import kotlinx.coroutines.launch
 
+/** The editor's gear button: Gemini key and model in a dialog, without leaving the note. */
 @Composable
-private fun rememberSettings(): Pair<AppSettings, ((AppSettings) -> AppSettings) -> Unit> {
+fun GeminiSettingsDialog(onDismiss: () -> Unit) {
+    val (s, update) = rememberSettings()
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Live maths settings") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) { GeminiSettings(s.geminiModel) { m -> update { it.copy(geminiModel = m) } } } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } })
+}
+
+@Composable
+internal fun rememberSettings(): Pair<AppSettings, ((AppSettings) -> AppSettings) -> Unit> {
     val repo = NoteApp.instance.settings
     val s by repo.settings.collectAsStateWithLifecycle(AppSettings())
     val scope = rememberCoroutineScope()
@@ -148,6 +159,7 @@ fun SettingsScreen(onBack: () -> Unit, onPenLab: () -> Unit) {
             }
             Section("Handwriting fonts") {
                 Text("Maths is rewritten in", style = MaterialTheme.typography.titleMedium)
+                Text("Add your own .ttf / .otf fonts with the last card; turn on \"Use for maths\" to see them here.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FontPicker(s.mathFont, mathOnly = true) { v -> update { it.copy(mathFont = v) } }
                 Text("Text is rewritten in", style = MaterialTheme.typography.titleMedium)
                 FontPicker(s.textFont, mathOnly = false) { v -> update { it.copy(textFont = v) } }
@@ -160,7 +172,7 @@ fun SettingsScreen(onBack: () -> Unit, onPenLab: () -> Unit) {
 /** API key (kept encrypted on this device), model choice and a connection test. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GeminiSettings(model: String, onModel: (String) -> Unit) {
+fun GeminiSettings(model: String, onModel: (String) -> Unit) {
     val app = NoteApp.instance
     val saved by app.keys.key.collectAsStateWithLifecycle()
     var draft by remember { mutableStateOf("") }
@@ -194,38 +206,38 @@ private fun GeminiSettings(model: String, onModel: (String) -> Unit) {
         }
     }
     status?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Model", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+    Text("Model", style = MaterialTheme.typography.titleMedium)
+    val choices = listOf(
+        GeminiClient.DEFAULT_MODEL to "Fast (default) · quickest answers, light on the free quota",
+        GeminiClient.ACCURATE_MODEL to "Accurate · better for calculus and matrices; slower and may need a paid key"
+    )
+    for ((id, label) in choices) Row(Modifier.fillMaxWidth().clickable { onModel(id) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(model == id, { onModel(id) })
+        Column { Text(id, style = MaterialTheme.typography.titleSmall); Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+    val others = models.filter { m -> choices.none { it.first == m } }
+    val custom = choices.none { it.first == model }
+    if (others.isNotEmpty() || custom) Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(custom, { open = true })
+        Text("Other", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(end = 12.dp))
         ExposedDropdownMenuBox(open, { open = it }) {
-            var typed by remember(model) { mutableStateOf(model) }
-            OutlinedTextField(typed, { typed = it; if (it.isNotBlank()) onModel(it.trim()) }, modifier = Modifier.menuAnchor().width(300.dp), singleLine = true,
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) })
+            OutlinedTextField(if (custom) model else "", {}, readOnly = true, placeholder = { Text("Press Test to list models") },
+                modifier = Modifier.menuAnchor().width(280.dp), singleLine = true, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) })
             ExposedDropdownMenu(open, { open = false }) {
-                for (m in (models.ifEmpty { listOf(GeminiClient.DEFAULT_MODEL) })) DropdownMenuItem({ Text(m) }, { typed = m; onModel(m); open = false })
+                for (m in others) DropdownMenuItem({ Text(m) }, { onModel(m); open = false })
             }
         }
     }
-    Text("Flash models are fast and fine for most maths; Pro models think longer on hard problems. Press Test to list the models your key can use.",
+    Text("Live maths uses this model. Tapping a \"?\" retries with the Accurate model and the whole page as context.",
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FontPicker(selected: String, mathOnly: Boolean, onPick: (String) -> Unit) {
-    val sample = remember { TextParser.parse("x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}") }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (f in FontCatalog.all.filter { !mathOnly || it.mathFriendly || it.key == selected }) {
-            Surface(onClick = { onPick(f.key) }, shape = RoundedCornerShape(16.dp),
-                color = if (f.key == selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
-                Column(Modifier.padding(12.dp).width(250.dp)) {
-                    if (mathOnly) MathText(sample, sizeSp = 24f, font = f.key)
-                    else Text("The quick brown fox", fontFamily = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(f.res)), fontSize = 26.sp)
-                    Text(f.name, style = MaterialTheme.typography.titleMedium)
-                    Text(f.note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+    val sample = remember(mathOnly) {
+        if (mathOnly) FontSample.Maths(TextParser.parse("x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}")) else FontSample.Words("The quick brown fox")
     }
+    FontGallery(selected, sample, mathOnly, onPick)
 }
 
 // ---- Pen Lab ---------------------------------------------------------------------------------

@@ -24,7 +24,7 @@ import com.lungan.noteapp.typeset.TypesetPainter
 import kotlin.math.*
 
 /** A transient overlay drawn by the canvas: live maths answers and hints. */
-data class Ghost(val id: Long, val page: Int, val x: Float, val y: Float, val laid: Laid, val color: Int, val font: String, val tag: Any? = null)
+data class Ghost(val id: Long, val page: Int, val x: Float, val y: Float, val laid: Laid, val color: Int, val font: String, val tag: Any? = null, val pulse: Boolean = false)
 
 data class Selection(val page: Int, val strokeIds: Set<Long>, val itemIds: Set<Long>, val screen: RectF)
 
@@ -34,6 +34,8 @@ interface InkListener {
     fun onSelection(sel: Selection?) {}
     fun onItemTapped(page: Int, item: PageItem, x: Float, y: Float) {}
     fun onGhostTapped(g: Ghost) {}
+    /** The last two strokes on [page] form an "=" and the pen has rested for 800 ms. */
+    fun onEqualsWritten(page: Int, top: Long, bottom: Long) {}
     fun onPenAction(a: PenAction) {}
     fun onToolChanged(t: Tool) {}
     fun onHistory(canUndo: Boolean, canRedo: Boolean) {}
@@ -243,6 +245,13 @@ class InkCanvasView(context: Context, private val painter: TypesetPainter) : Vie
     private var stylusSeen = false
     private var recent = ArrayList<Stroke>()
     private val handler = Handler(Looper.getMainLooper())
+    /** The last two strokes form an "=": answer 800 ms after the pen stops (reset by any new stroke). */
+    private var equalsPair: Pair<Long, Long>? = null
+    private val equalsRunnable = Runnable {
+        val eq = equalsPair ?: return@Runnable
+        equalsPair = null
+        listener?.onEqualsWritten(activePage, eq.first, eq.second)
+    }
     private val idleRunnable = Runnable {
         val r = recent.toList(); recent.clear()
         if (r.isNotEmpty()) listener?.onInkIdle(activePage, r)
@@ -298,6 +307,7 @@ class InkCanvasView(context: Context, private val painter: TypesetPainter) : Vie
                 active.clear(); lassoLoop.clear(); holdSnapped = false; erasedThisGesture = false
                 lastMoveAt = SystemClock.uptimeMillis()
                 handler.removeCallbacks(idleRunnable)
+                handler.removeCallbacks(equalsRunnable)
                 addPoint(e, idx, -1)
                 if (activeTool == Tool.ERASER) eraseAt(px, py)
                 handler.postDelayed(holdRunnable, settings.holdMs.toLong())
@@ -397,9 +407,21 @@ class InkCanvasView(context: Context, private val painter: TypesetPainter) : Vie
         if (incremental) drawIntoCache(page, stroke)
         if (t == Tool.PEN || t == Tool.PENCIL) {
             recent.add(stroke)
-            if (settings.liveMath) handler.postDelayed(idleRunnable, settings.liveMathDelayMs.toLong())
+            if (settings.liveMath) {
+                val pens = pages[page].strokes.filter { it.tool != "highlighter" }
+                val a = pens.getOrNull(pens.size - 2); val b = pens.lastOrNull()
+                if (a != null && b != null && isEqualsPair(a, b)) {
+                    equalsPair = a.id to b.id
+                    handler.postDelayed(equalsRunnable, 800)
+                } else handler.postDelayed(idleRunnable, settings.liveMathDelayMs.toLong())
+            }
         }
         invalidate()
+    }
+
+    private fun isEqualsPair(a: Stroke, b: Stroke): Boolean {
+        fun box(s: Stroke): com.lungan.noteapp.ai.Box { val r = InkGeometry.bounds(s); return com.lungan.noteapp.ai.Box(r[0], r[1], r[2], r[3]) }
+        return com.lungan.noteapp.ai.Expressions.isEqualsPair(box(a), box(b))
     }
 
     private fun trySnap() {
@@ -572,13 +594,20 @@ class InkCanvasView(context: Context, private val painter: TypesetPainter) : Vie
     private fun pathFor(s: Stroke): Path = strokePaths.getOrPut(s.id) {
         val p = Path()
         if (s.tool == "highlighter") {
-            s.points.firstOrNull()?.let { p.moveTo(it.x, it.y) }
-            for (q in s.points.drop(1)) p.lineTo(q.x, q.y)
+            // quadratic Bézier through the midpoints: smooth, no corners between samples
+            val q = s.points
+            if (q.isNotEmpty()) p.moveTo(q[0].x, q[0].y)
+            for (i in 1 until q.size - 1) p.quadTo(q[i].x, q[i].y, (q[i].x + q[i + 1].x) / 2, (q[i].y + q[i + 1].y) / 2)
+            if (q.size > 1) p.lineTo(q.last().x, q.last().y)
         } else {
             val o = InkGeometry.outline(s.points, s.widthPx, settings.minWidthFactor, settings.pressureGamma, if (settings.tiltShading) 0.6f else 0f)
-            if (o.size >= 6) {
-                p.moveTo(o[0], o[1]); var i = 2
-                while (i < o.size) { p.lineTo(o[i], o[i + 1]); i += 2 }
+            val n = o.size / 2
+            if (n >= 3) {
+                // closed outline drawn as quadratic Bézier curves through edge midpoints
+                fun x(i: Int): Float = o[2 * ((i + n) % n)]
+                fun y(i: Int): Float = o[2 * ((i + n) % n) + 1]
+                p.moveTo((x(-1) + x(0)) / 2, (y(-1) + y(0)) / 2)
+                for (i in 0 until n) p.quadTo(x(i), y(i), (x(i) + x(i + 1)) / 2, (y(i) + y(i + 1)) / 2)
                 p.close()
             }
         }
@@ -701,7 +730,12 @@ class InkCanvasView(context: Context, private val painter: TypesetPainter) : Vie
             canvas.restore()
         }
         // live maths ghosts
-        for (g in ghosts) if (g.page in pages.indices) painter.draw(canvas, g.laid, g.x, pageTop(g.page) + g.y, g.color, g.font, 230)
+        var pulsing = false
+        for (g in ghosts) if (g.page in pages.indices) {
+            val alpha = if (g.pulse) { pulsing = true; (140 + 110 * kotlin.math.sin(SystemClock.uptimeMillis() / 180.0)).toInt().coerceIn(30, 250) } else 230
+            painter.draw(canvas, g.laid, g.x, pageTop(g.page) + g.y, g.color, g.font, alpha)
+        }
+        if (pulsing) postInvalidateOnAnimation()
         canvas.restore()
 
         if (sel != null) {

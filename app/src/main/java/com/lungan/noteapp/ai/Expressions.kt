@@ -103,6 +103,29 @@ object Expressions {
         return false
     }
 
+    /**
+     * Two strokes form an "=": both mostly horizontal (width > 2.5 × height), similar widths, aligned
+     * left-to-right, and stacked with a small vertical gap.
+     */
+    fun isEqualsPair(a: Box, b: Box): Boolean {
+        fun flat(x: Box) = x.width > 2.5f * max(x.height, 1f)
+        if (!flat(a) || !flat(b)) return false
+        val wMax = max(a.width, b.width); val wMin = min(a.width, b.width)
+        if (wMin < 0.45f * wMax) return false
+        if (a.xOverlap(b) < 0.5f * wMin) return false
+        val gap = abs(a.cy - b.cy)
+        return gap > 0.06f * wMax && gap < 0.8f * wMax
+    }
+
+    /** The expression that ends with the "=" made of strokes [top] and [bottom], or null if something is already written after it. */
+    fun questionFor(all: List<InkStroke>, top: Long, bottom: Long): Pair<List<InkStroke>, Float>? {
+        val eq = all.filter { it.id == top || it.id == bottom }
+        if (eq.size != 2) return null
+        val ref = localRef(all, eq.map { it.id }.toSet())
+        val g = group(all, ref).firstOrNull { grp -> grp.any { it.id == top } && grp.any { it.id == bottom } } ?: return null
+        return if (endsWithEquals(g, ref)) g to ref else null
+    }
+
     /** Expressions that contain any of [recent] and end in "=": the questions to answer now. */
     fun questions(all: List<InkStroke>, recent: Set<Long>): Pair<List<List<InkStroke>>, Float> {
         val ref = localRef(all, recent)
