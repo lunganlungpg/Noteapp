@@ -273,6 +273,88 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         v.replaceStrokes(page, strokes.map { it.id }.toSet(), PageItem(v.newId(), "text", text, "", b.left, b.top + size * 0.85f, size, font = settings.value.textFont))
     }
 
+    // ---- doodle → calligraphy ----------------------------------------------------------------
+
+    /** Handwriting being turned into a calligraphy font: what was read, and the chosen font. */
+    data class CalligraphyDraft(
+        val page: Int,
+        val strokeIds: Set<Long>,
+        val box: Box?,
+        val refHeight: Float,
+        val font: String,
+        val maths: Boolean = false,
+        val text: String = "",
+        val corrected: String = "",
+        val latex: String = "",
+        val useCorrected: Boolean = true,
+        val reading: Boolean = false,
+        val error: String? = null,
+        val itemId: Long? = null,
+        val color: Long = 0xFF1D2B44
+    ) {
+        /** What will be written: the corrected or original words, or the maths. */
+        val output: String get() = if (maths) latex else if (useCorrected) corrected.ifBlank { text } else text
+    }
+
+    val calligraphy = MutableStateFlow<CalligraphyDraft?>(null)
+
+    /** Lasso → Calligraphy: Gemini reads the doodle, then the user picks a font (bundled or their own). */
+    fun startCalligraphy(page: Int, strokes: List<Stroke>) = viewModelScope.launch {
+        if (strokes.isEmpty()) return@launch
+        val r = toR(strokes)
+        val ref = Expressions.referenceHeight(r)
+        val color = strokes.groupingBy { it.colorArgb }.eachCount().maxByOrNull { it.value }?.key ?: 0xFF1D2B44
+        val start = CalligraphyDraft(page, strokes.map { it.id }.toSet(), Box.ofStrokes(r), ref, settings.value.textFont, reading = true, color = color)
+        calligraphy.value = start
+        if (needKey()) { calligraphy.value = start.copy(reading = false, error = "Add your Gemini API key in Settings → Gemini, or type the words below."); return@launch }
+        val res = runCatching {
+            val png = withContext(Dispatchers.Default) { InkImage.crop(r, ref) }
+            geminiLock.withLock { withContext(Dispatchers.IO) { MathAi.transcript(g.gemini.generate(listOf(Part.Png(png)), MathAi.CALLIGRAPHY_SYSTEM, MathAi.calligraphySchema)) } }
+        }
+        val cur = calligraphy.value ?: return@launch
+        res.onSuccess { tr ->
+            calligraphy.value = cur.copy(reading = false, maths = tr.maths, text = tr.text, corrected = tr.corrected, latex = tr.latex,
+                font = if (tr.maths) settings.value.mathFont else settings.value.textFont)
+        }.onFailure { calligraphy.value = cur.copy(reading = false, error = friendly(it)) }
+    }
+
+    /** Choose a new font (or fix the words) for writing that is already typeset. */
+    fun restyleItem(page: Int, item: PageItem) {
+        val maths = item.kind == "math"
+        calligraphy.value = CalligraphyDraft(page, emptySet(), Box(item.x, item.y - item.size, item.x + 10, item.y), item.size / 1.2f, item.font,
+            maths = maths, text = item.source, corrected = item.source, latex = if (maths) item.latex.ifBlank { item.source } else "",
+            useCorrected = false, itemId = item.id, color = item.colorArgb)
+    }
+
+    fun updateCalligraphy(f: (CalligraphyDraft) -> CalligraphyDraft) { calligraphy.value = calligraphy.value?.let(f) }
+
+    fun closeCalligraphy() { calligraphy.value = null }
+
+    /** Writes the draft on the page in its font, replacing the doodle (or keeping it, with the neat copy below). */
+    fun applyCalligraphy(keepInk: Boolean) {
+        val d = calligraphy.value ?: return
+        val v = view ?: return
+        val out = d.output.trim()
+        if (out.isEmpty()) return
+        val kind = if (d.maths) "math" else "text"
+        val latex = if (d.maths) out else ""
+        if (d.itemId != null) {
+            val item = v.pages.getOrNull(d.page)?.items?.firstOrNull { it.id == d.itemId } ?: return
+            v.updateItem(d.page, item.copy(kind = kind, source = out, latex = latex, font = d.font))
+            layoutItems(d.page, v.pages[d.page].items)
+        } else {
+            val box = d.box ?: return
+            val size = (d.refHeight * (if (d.maths) 1.2f else 1.35f)).coerceIn(24f, 140f)
+            val y = if (keepInk) box.bottom + size * 1.1f else box.top + size * 0.85f
+            val item = PageItem(v.newId(), kind, out, latex, box.left, y, size, colorArgb = d.color, font = d.font)
+            if (keepInk) v.addItem(d.page, item) else v.replaceStrokes(d.page, d.strokeIds, item)
+            layoutItems(d.page, v.pages[d.page].items)
+        }
+        if (d.maths) viewModelScope.launch { g.settings.update({ it.copy(mathFont = d.font) }, settings.value) }
+        else viewModelScope.launch { g.settings.update({ it.copy(textFont = d.font) }, settings.value) }
+        calligraphy.value = null
+    }
+
     // ---- live maths -------------------------------------------------------------------------
 
     val ghosts = MutableStateFlow<List<Ghost>>(emptyList())

@@ -76,6 +76,37 @@ Rules:
     const val TRANSCRIBE_SYSTEM = """Transcribe the handwritten text in the image exactly, keeping line breaks.
 Reply with the text only, no quotes or comments. If it is maths, write it in plain readable form (e.g. x^2 + 3x = 7)."""
 
+    const val CALLIGRAPHY_SYSTEM = """You turn handwriting into text that will be re-set in a calligraphy font.
+Decide whether the handwriting is mainly maths (equations, expressions, matrices) or words.
+- kind "maths": put the maths in "latex" (no $ signs; separate lines with \\), and also a plain version in "text".
+- kind "text": put the words exactly as written in "text", keeping line breaks; write any small maths inline in plain
+  form (x^2, sqrt(2)). In "corrected" give the same text with spelling, grammar and punctuation fixed (same meaning,
+  same line breaks); if nothing needs fixing, repeat "text".
+Ignore drawings, frames and shapes. Never add words that are not there."""
+
+    val calligraphySchema: JsonObject = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("kind", buildJsonObject {
+                put("type", "string")
+                put("enum", buildJsonArray { listOf("text", "maths").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            })
+            put("text", buildJsonObject { put("type", "string") })
+            put("corrected", buildJsonObject { put("type", "string") })
+            put("latex", buildJsonObject { put("type", "string") })
+        })
+        put("required", buildJsonArray { listOf("kind", "text").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+    }
+
+    /** Handwriting read for calligraphy: words (as written and corrected) or maths. */
+    data class Transcript(val maths: Boolean, val text: String, val corrected: String, val latex: String)
+
+    fun transcript(o: JsonObject): Transcript {
+        val maths = o["kind"].str() == "maths"
+        val text = o["text"].str() ?: ""
+        return Transcript(maths, text, o["corrected"].str() ?: text, cleanLatex(o["latex"].str() ?: text))
+    }
+
     private fun str() = buildJsonObject { put("type", "string") }
     private fun strArray() = buildJsonObject { put("type", "array"); put("items", str()) }
 

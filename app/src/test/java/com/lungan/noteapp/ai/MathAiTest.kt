@@ -30,4 +30,13 @@ class MathAiTest {
         assertNotNull(card.plot)
         assertEquals(2, card.table!!.size)
     }
+
+    @Test fun calligraphyTranscript() {
+        val w = MathAi.transcript(Json.parseToJsonElement("""{"kind":"text","text":"Notes 5 Dec 2026\nteh plan","corrected":"Notes 5 Dec 2026\nthe plan"}""").jsonObject)
+        assertTrue(!w.maths); assertEquals("Notes 5 Dec 2026\nthe plan", w.corrected)
+        val m = MathAi.transcript(Json.parseToJsonElement("""{"kind":"maths","text":"x^2+1","latex":"$$\\dfrac{1}{2}x^2$$"}""").jsonObject)
+        assertTrue(m.maths); assertEquals("\\frac{1}{2}x^2", m.latex)
+        val missing = MathAi.transcript(Json.parseToJsonElement("""{"kind":"text","text":"hello"}""").jsonObject)
+        assertEquals("hello", missing.corrected)
+    }
 }

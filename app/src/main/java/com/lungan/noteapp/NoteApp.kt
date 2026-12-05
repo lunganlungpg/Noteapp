@@ -6,6 +6,7 @@ import com.lungan.noteapp.ai.GeminiClient
 import com.lungan.noteapp.data.NoteRepository
 import com.lungan.noteapp.pen.SettingsRepository
 import com.lungan.noteapp.typeset.TypesetPainter
+import com.lungan.noteapp.typeset.UserFonts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,6 +18,7 @@ class NoteApp : Application() {
     lateinit var repo: NoteRepository; private set
     lateinit var settings: SettingsRepository; private set
     lateinit var painter: TypesetPainter; private set
+    lateinit var fonts: UserFonts; private set
     lateinit var keys: ApiKeyStore; private set
     lateinit var gemini: GeminiClient; private set
 
@@ -31,6 +33,7 @@ class NoteApp : Application() {
         repo = NoteRepository(this)
         settings = SettingsRepository(this)
         painter = TypesetPainter(this)
+        fonts = UserFonts(this, painter)
         keys = ApiKeyStore(this)
         gemini = GeminiClient(apiKey = { keys.key.value }, model = { geminiModel })
         scope.launch {
