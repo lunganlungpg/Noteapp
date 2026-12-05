@@ -31,7 +31,11 @@ import com.lungan.noteapp.pen.PenKeys
 import com.lungan.noteapp.pen.SettingRead
 import com.lungan.noteapp.pen.SystemPen
 import com.lungan.noteapp.pen.SystemPenInfo
-import com.lungan.noteapp.recog.InkTextRecognizer
+import com.lungan.noteapp.ai.GeminiClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.lungan.noteapp.typeset.FontCatalog
 import com.lungan.noteapp.ui.math.MathText
 import com.lungan.noteapp.math.TextParser
@@ -98,17 +102,17 @@ private fun describe(r: SettingRead) = when (r) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onPenLab: () -> Unit, onCalibrate: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onPenLab: () -> Unit) {
     val ctx = LocalContext.current
     val (s, update) = rememberSettings()
     val sys by remember { SystemPen.observe(ctx) }.collectAsStateWithLifecycle(SystemPenInfo())
-    val inkState by NoteApp.instance.ink.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     Scaffold(topBar = {
         TopAppBar(title = { Text("Settings", style = MaterialTheme.typography.headlineMedium) },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } })
     }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Section("Gemini") { GeminiSettings(s.geminiModel) { m -> update { it.copy(geminiModel = m) } } }
             Section("Your pen") {
                 Text(if (sys.stylusConnected) "Connected: ${sys.stylusNames.joinToString()}" else "No pen detected yet. Write on the screen with it once, or pair it in system Bluetooth settings.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -137,16 +141,10 @@ fun SettingsScreen(onBack: () -> Unit, onPenLab: () -> Unit, onCalibrate: () -> 
                 FilledTonalButton(onClick = onPenLab) { Text("Open Pen Lab: test and teach pen buttons") }
             }
             Section("Smart ink") {
-                SwitchRow("Live maths", "Write 12 × 7 = and the answer appears; tap it to keep it", s.liveMath) { v -> update { it.copy(liveMath = v) } }
+                SwitchRow("Live maths", "Write 12 × 7 = and Gemini writes the answer; tap it to keep it", s.liveMath) { v -> update { it.copy(liveMath = v) } }
                 SliderRow("Pause before live maths", s.liveMathDelayMs.toFloat(), 400f..2500f, "${s.liveMathDelayMs} ms") { v -> update { it.copy(liveMathDelayMs = v.toInt()) } }
                 SwitchRow("Scribble to erase", "Scrub back and forth over ink to delete it", s.scribbleErase) { v -> update { it.copy(scribbleErase = v) } }
                 SwitchRow("Hold to snap shapes", "Draw a line, circle, triangle or box and keep the pen still", s.holdToShape) { v -> update { it.copy(holdToShape = v) } }
-                SwitchRow("Use Google handwriting model", "On-device ML Kit model helps read letters and digits (one-time 20 MB download)", s.useMlKit) { v -> update { it.copy(useMlKit = v) } }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Model: " + when (inkState) { InkTextRecognizer.State.READY -> "ready"; InkTextRecognizer.State.DOWNLOADING -> "downloading…"; InkTextRecognizer.State.FAILED -> "download failed"; else -> "not loaded" })
-                    if (inkState != InkTextRecognizer.State.READY) OutlinedButton(onClick = { scope.launch { NoteApp.instance.ink.prepare() } }) { Text("Download now") }
-                }
-                FilledTonalButton(onClick = onCalibrate) { Text("Teach my handwriting") }
             }
             Section("Handwriting fonts") {
                 Text("Maths is rewritten in", style = MaterialTheme.typography.titleMedium)
@@ -157,6 +155,57 @@ fun SettingsScreen(onBack: () -> Unit, onPenLab: () -> Unit, onCalibrate: () -> 
             Text("Noteapp ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+/** API key (kept encrypted on this device), model choice and a connection test. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GeminiSettings(model: String, onModel: (String) -> Unit) {
+    val app = NoteApp.instance
+    val saved by app.keys.key.collectAsStateWithLifecycle()
+    var draft by remember { mutableStateOf("") }
+    var show by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun test() = scope.launch {
+        busy = true; status = "Checking…"
+        val r = withContext(Dispatchers.IO) { runCatching { app.gemini.listModels() } }
+        busy = false
+        r.onSuccess { list -> models = list; status = if (list.isEmpty()) "Key works, but no Gemini models were listed." else "Connected · ${list.size} models available" }
+            .onFailure { status = it.message ?: "Could not reach Gemini" }
+    }
+    Text("All reading of your handwriting and all solving is done by Google Gemini. Get a free key at aistudio.google.com → Get API key. " +
+        "The key is stored encrypted on this tablet only. Images of the ink you ask about are sent to Google.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (saved.isNullOrBlank()) {
+        OutlinedTextField(draft, { draft = it }, label = { Text("Gemini API key") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { TextButton(onClick = { show = !show }) { Text(if (show) "Hide" else "Show") } })
+        Button(enabled = draft.isNotBlank(), onClick = { app.keys.save(draft); draft = ""; test() }) { Text("Save key") }
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Key saved  ••••" + saved!!.takeLast(4), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            OutlinedButton(enabled = !busy, onClick = { test() }) { Text("Test") }
+            TextButton(onClick = { app.keys.save(null); status = null; models = emptyList() }) { Text("Remove") }
+        }
+    }
+    status?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Model", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        ExposedDropdownMenuBox(open, { open = it }) {
+            var typed by remember(model) { mutableStateOf(model) }
+            OutlinedTextField(typed, { typed = it; if (it.isNotBlank()) onModel(it.trim()) }, modifier = Modifier.menuAnchor().width(300.dp), singleLine = true,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) })
+            ExposedDropdownMenu(open, { open = false }) {
+                for (m in (models.ifEmpty { listOf(GeminiClient.DEFAULT_MODEL) })) DropdownMenuItem({ Text(m) }, { typed = m; onModel(m); open = false })
+            }
+        }
+    }
+    Text("Flash models are fast and fine for most maths; Pro models think longer on hard problems. Press Test to list the models your key can use.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @OptIn(ExperimentalLayoutApi::class)

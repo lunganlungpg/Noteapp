@@ -31,9 +31,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lungan.noteapp.NoteApp
 import com.lungan.noteapp.math.*
 import com.lungan.noteapp.pen.AppSettings
-import com.lungan.noteapp.recog.MathRecognizer
-import com.lungan.noteapp.recog.Pt
-import com.lungan.noteapp.recog.SymbolClassifier
+import com.lungan.noteapp.ai.Expressions
+import com.lungan.noteapp.ai.InkImage
+import com.lungan.noteapp.ai.MathAi
+import com.lungan.noteapp.ai.Part
+import com.lungan.noteapp.ai.Pt
 import com.lungan.noteapp.ui.math.ActionPanel
 import com.lungan.noteapp.ui.math.GraphView
 import com.lungan.noteapp.ui.math.MathText
@@ -139,15 +141,23 @@ fun HandwritingPad(onRecognised: (String) -> Unit) {
     var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var preview by remember { mutableStateOf<List<MNode>>(emptyList()) }
     val scope = rememberCoroutineScope()
-    val samples = NoteApp.instance.calibration.samples.collectAsStateWithLifecycle()
+    var status by remember { mutableStateOf<String?>(null) }
+    var plain by remember { mutableStateOf("") }
+    /** Gemini reads the pad (on request, to save the free quota). */
     fun recognise() = scope.launch {
-        val r = withContext(Dispatchers.Default) {
-            val t0 = System.currentTimeMillis()
-            var t = 0L
-            val rs = strokes.map { s -> s.map { Pt(it.x, it.y, t0 + 8 * (t++)) } }
-            runCatching { MathRecognizer(SymbolClassifier(samples.value, NoteApp.instance.ink.asSymbolOracle())).recognize(rs).lines }.getOrDefault(emptyList())
+        if (strokes.isEmpty()) return@launch
+        status = "Gemini is reading…"
+        val app = NoteApp.instance
+        val r = withContext(Dispatchers.IO) {
+            runCatching {
+                var t = 0L
+                val rs = strokes.map { s -> s.map { Pt(it.x, it.y, 8 * (t++)) } }
+                val png = InkImage.crop(rs, Expressions.referenceHeight(rs))
+                app.gemini.generate(listOf(Part.Png(png)), MathAi.TRANSCRIBE_SYSTEM)["text"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: ""
+            }
         }
-        preview = r
+        r.onSuccess { text -> plain = text.trim(); preview = runCatching { TextParser.parse(plain) }.getOrDefault(emptyList()); status = null }
+            .onFailure { status = it.message ?: "Gemini could not be reached" }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Canvas(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFFFFFDF8))
@@ -165,7 +175,6 @@ fun HandwritingPad(onRecognised: (String) -> Unit) {
                             pts.add(ch.position); current = pts.toList(); ch.consume()
                         }
                         strokes.add(pts.toList()); current = emptyList()
-                        recognise()
                     }
                 }
             }) {
@@ -177,10 +186,12 @@ fun HandwritingPad(onRecognised: (String) -> Unit) {
             }
         }
         if (preview.isNotEmpty()) MathText(preview, sizeSp = 30f)
+        status?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { strokes.clear(); preview = emptyList() }) { Text("Clear") }
-            OutlinedButton(onClick = { if (strokes.isNotEmpty()) { strokes.removeAt(strokes.size - 1); recognise() } }) { Text("Undo stroke") }
-            Button(onClick = { onRecognised(preview.joinToString("\n") { it.toPlain() }) }, enabled = preview.isNotEmpty()) { Text("Use this") }
+            OutlinedButton(onClick = { strokes.clear(); preview = emptyList(); plain = "" }) { Text("Clear") }
+            OutlinedButton(onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.size - 1) }) { Text("Undo stroke") }
+            FilledTonalButton(onClick = { recognise() }, enabled = strokes.isNotEmpty()) { Text("Read with Gemini") }
+            Button(onClick = { onRecognised(plain) }, enabled = plain.isNotBlank()) { Text("Use this") }
         }
     }
 }

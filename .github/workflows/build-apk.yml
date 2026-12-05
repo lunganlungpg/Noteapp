@@ -29,7 +29,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests (maths engine and handwriting recogniser)
+      - name: Unit tests (maths engine, ink grouping, Gemini client)
         run: ./gradlew --no-configuration-cache testDebugUnitTest
 
       - name: Build debug APK
@@ -51,10 +51,10 @@ jobs:
       - name: Publish release (main only)
         if: github.ref == 'refs/heads/main'
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk Noteapp-v2.1-debug.apk
-          gh release delete v2.1-debug --yes --cleanup-tag 2>/dev/null || true
-          gh release create v2.1-debug Noteapp-v2.1-debug.apk \
-            --title "Noteapp 2.1 (debug build)" \
+          cp app/build/outputs/apk/debug/app-debug.apk Noteapp-v3.0-debug.apk
+          gh release delete v3.0-debug --yes --cleanup-tag 2>/dev/null || true
+          gh release create v3.0-debug Noteapp-v3.0-debug.apk \
+            --title "Noteapp 3.0 (debug build)" \
             --notes "Built from ${GITHUB_SHA::7}. Install on an Android tablet (allow installs from this source)."
         env:
           GH_TOKEN: ${{ github.token }}

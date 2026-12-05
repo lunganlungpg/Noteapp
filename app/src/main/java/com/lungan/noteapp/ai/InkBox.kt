@@ -1,8 +1,8 @@
-package com.lungan.noteapp.recog
+package com.lungan.noteapp.ai
 
 import kotlin.math.*
 
-/** A pen sample used by the recogniser (screen pixels, milliseconds). */
+/** A pen sample (page units, milliseconds). */
 data class Pt(val x: Float, val y: Float, val t: Long = 0L)
 
 typealias RStroke = List<Pt>
@@ -117,66 +117,5 @@ object Geo {
         val ra = a.flatMap { resample(it, 16) }; val rb = b.flatMap { resample(it, 16) }
         for (p in ra) for (q in rb) best = min(best, dist(p, q))
         return best
-    }
-}
-
-/**
- * $P point-cloud recogniser (Vatavu, Anthony & Wobbrock, 2012): order- and
- * direction-independent multi-stroke matching. Used for maths symbols and for
- * the user's own calibration samples.
- */
-object PointCloud {
-    const val N = 32
-
-    class Cloud(val points: Array<FloatArray>) // [x, y, strokeId]
-
-    fun normalize(strokes: List<RStroke>): Cloud {
-        val all = ArrayList<Pt>(); val ids = ArrayList<Float>()
-        // resample over the total path length so long strokes get proportionally more points
-        val lengths = strokes.map { max(Geo.length(it), 1e-3f) }
-        val total = lengths.sum()
-        var assigned = 0
-        for ((k, s) in strokes.withIndex()) {
-            val n = if (k == strokes.size - 1) N - assigned else max(2, (N * lengths[k] / total).roundToInt()).coerceAtMost(N - assigned - (strokes.size - k - 1) * 2).coerceAtLeast(1)
-            val r = Geo.resample(s, max(n, 1)).take(n)
-            all.addAll(r); repeat(r.size) { ids.add(k.toFloat()) }
-            assigned += r.size
-        }
-        while (all.size < N) { all.add(all.last()); ids.add(ids.last()) }
-        val pts = all.take(N)
-        val box = Box.of(pts)
-        val size = max(max(box.width, box.height), 1e-3f)
-        val cx = pts.map { it.x }.average().toFloat(); val cy = pts.map { it.y }.average().toFloat()
-        return Cloud(Array(N) { i -> floatArrayOf((pts[i].x - cx) / size, (pts[i].y - cy) / size, ids[i]) })
-    }
-
-    fun distance(a: Cloud, b: Cloud): Float {
-        val step = floor(sqrt(N.toDouble())).toInt().coerceAtLeast(1)
-        var best = Float.MAX_VALUE
-        var i = 0
-        while (i < N) {
-            best = min(best, min(cloudDistance(a, b, i, best), cloudDistance(b, a, i, best)))
-            i += step
-        }
-        return best
-    }
-
-    private fun cloudDistance(a: Cloud, b: Cloud, start: Int, bound: Float): Float {
-        val matched = BooleanArray(N)
-        var sum = 0f; var i = start
-        do {
-            var minD = Float.MAX_VALUE; var idx = -1
-            for (j in 0 until N) if (!matched[j]) {
-                val dx = a.points[i][0] - b.points[j][0]; val dy = a.points[i][1] - b.points[j][1]
-                val d = dx * dx + dy * dy
-                if (d < minD) { minD = d; idx = j }
-            }
-            matched[idx] = true
-            val weight = 1f - ((i - start + N) % N).toFloat() / N
-            sum += weight * sqrt(minD)
-            if (sum >= bound) return sum
-            i = (i + 1) % N
-        } while (i != start)
-        return sum
     }
 }

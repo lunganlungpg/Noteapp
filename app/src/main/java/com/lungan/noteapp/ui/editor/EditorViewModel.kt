@@ -11,31 +11,24 @@ import com.lungan.noteapp.ink.InkCanvasView
 import com.lungan.noteapp.ink.InkCodec
 import com.lungan.noteapp.ink.PageItem
 import com.lungan.noteapp.ink.Stroke
-import com.lungan.noteapp.math.Eval
-import com.lungan.noteapp.math.Expr
-import com.lungan.noteapp.math.LiveMath
+import com.lungan.noteapp.ai.AiResult
+import com.lungan.noteapp.ai.Box
+import com.lungan.noteapp.ai.Expressions
+import com.lungan.noteapp.ai.GeminiException
+import com.lungan.noteapp.ai.InkImage
+import com.lungan.noteapp.ai.InkStroke
+import com.lungan.noteapp.ai.MathAi
+import com.lungan.noteapp.ai.Part
+import com.lungan.noteapp.ai.Pt
+import com.lungan.noteapp.ai.RStroke
+import com.lungan.noteapp.ink.PAGE_H
+import com.lungan.noteapp.ink.PAGE_W
 import com.lungan.noteapp.math.MNode
-import com.lungan.noteapp.math.MathAction
-import com.lungan.noteapp.math.MathActions
-import com.lungan.noteapp.math.MathError
 import com.lungan.noteapp.math.MathResult
-import com.lungan.noteapp.math.Semantics
-import com.lungan.noteapp.math.Simplify
-import com.lungan.noteapp.math.Statement
 import com.lungan.noteapp.math.TextParser
-import com.lungan.noteapp.math.Typeset
-import com.lungan.noteapp.math.freeSymbols
 import com.lungan.noteapp.math.toLatex
 import com.lungan.noteapp.math.toPlain
 import com.lungan.noteapp.pen.AppSettings
-import com.lungan.noteapp.recog.Box
-import com.lungan.noteapp.recog.Glyph
-import com.lungan.noteapp.recog.MathRecognizer
-import com.lungan.noteapp.recog.Pt
-import com.lungan.noteapp.recog.RStroke
-import com.lungan.noteapp.recog.Recognition
-import com.lungan.noteapp.recog.Sample
-import com.lungan.noteapp.recog.SymbolClassifier
 import com.lungan.noteapp.typeset.Laid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,23 +38,27 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
-/** The maths sheet: what was read from the ink, what can be done with it, and the last answer. */
+/** The maths sheet: what Gemini read from the ink, what can be done next, and the last answer. */
 data class MathSession(
     val page: Int,
     val strokeIds: Set<Long>,
-    val recognition: Recognition? = null,
-    val statement: Statement? = null,
+    val box: Box? = null,
+    val refHeight: Float = 40f,
+    /** LaTeX of what Gemini read. */
+    val reading: String = "",
+    /** The user's typed correction of the reading, if any. */
+    val typed: String? = null,
+    val lines: List<MNode> = emptyList(),
     val error: String? = null,
-    val actions: List<MathAction> = emptyList(),
+    val actions: List<String> = emptyList(),
     val result: MathResult? = null,
     val running: Boolean = false,
     val itemId: Long? = null
-) {
-    val lines: List<MNode> get() = recognition?.lines ?: emptyList()
-}
+)
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private val g = app as NoteApp
@@ -88,7 +85,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
         onLoaded(docs)
         docs.forEachIndexed { i, d -> layoutItems(i, d.items) }
-        if (settings.value.useMlKit) launch { runCatching { g.ink.prepare() } }
     }
 
     private var nextLegacyId = 1L
@@ -148,62 +144,85 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveOnExit() = viewModelScope.launch { saveNow() }
 
-    // ---- recognition -------------------------------------------------------------------
+    // ---- Gemini ------------------------------------------------------------------------------
 
-    private fun recognizer(): MathRecognizer {
-        val ext = if (settings.value.useMlKit) g.ink.asSymbolOracle() else null
-        return MathRecognizer(SymbolClassifier(g.calibration.samples.value, ext))
+    /** One request at a time keeps us inside the free tier's per-minute limit. */
+    private val geminiLock = Mutex()
+
+    private suspend fun ask(parts: List<Part>, system: String): AiResult = geminiLock.withLock {
+        withContext(Dispatchers.IO) { MathAi.parse(g.gemini.generate(parts, system, MathAi.schema)) }
     }
 
     private fun toR(strokes: List<Stroke>): List<RStroke> = strokes.map { s -> s.points.map { Pt(it.x, it.y, it.t) } }
+    private fun inkOf(strokes: List<Stroke>) = strokes.filter { it.tool != "highlighter" && it.points.isNotEmpty() }.map { InkStroke(it.id, toR(listOf(it))[0]) }
 
-    /** Opens the maths sheet for a lasso selection (or any strokes). */
-    fun openMath(page: Int, strokes: List<Stroke>) = viewModelScope.launch {
-        session.value = MathSession(page, strokes.map { it.id }.toSet(), running = true)
-        val rec = withContext(Dispatchers.Default) { recognizer().recognize(toR(strokes)) }
-        setRecognition(page, strokes.map { it.id }.toSet(), rec)
+    /** The crop of [strokes] plus the whole page (with the crop outlined) as context. */
+    private fun images(page: Int, strokes: List<Stroke>): List<Part> {
+        val v = view ?: return emptyList()
+        if (strokes.isEmpty()) return emptyList()
+        val r = toR(strokes)
+        val ref = Expressions.localRef(inkOf(v.pages[page].strokes), strokes.map { it.id }.toSet())
+        val pageInk = toR(v.pages[page].strokes.filter { it.tool != "highlighter" })
+        return listOf(
+            Part.Text("Image 1: the handwriting to work on."), Part.Png(InkImage.crop(r, ref)),
+            Part.Text("Image 2: the whole page for context; the handwriting is outlined in orange."), Part.Png(InkImage.page(pageInk, Box.ofStrokes(r), PAGE_W, PAGE_H))
+        )
+    }
+
+    private fun friendly(e: Throwable): String = when (e) {
+        is GeminiException -> e.message ?: "Gemini error"
+        is java.net.UnknownHostException, is java.net.ConnectException -> "No internet connection: Gemini can't be reached."
+        is java.net.SocketTimeoutException -> "Gemini took too long to answer. Try again."
+        else -> e.message ?: "Something went wrong"
+    }
+
+    private fun needKey(): Boolean {
+        if (g.keys.hasKey) return false
+        toast.value = "Add your Gemini API key in Settings → Gemini to read and solve handwriting."
+        return true
+    }
+
+    // ---- the maths sheet -------------------------------------------------------------------------
+
+    /** Opens the maths sheet for a lasso selection (or any strokes): Gemini reads and solves it. */
+    fun openMath(page: Int, strokes: List<Stroke>) {
+        val r = toR(strokes)
+        val box = if (r.isEmpty()) null else Box.ofStrokes(r)
+        val ref = if (r.isEmpty()) 40f else Expressions.referenceHeight(r)
+        session.value = MathSession(page, strokes.map { it.id }.toSet(), box, ref, running = true)
+        runTask(null)
     }
 
     /** Opens the sheet for an existing typeset item. */
     fun openItem(page: Int, item: PageItem) {
-        val lines = runCatching { TextParser.parse(item.source) }.getOrDefault(emptyList())
-        val rec = Recognition(lines, emptyList(), item.size, Box(item.x, item.y - item.size, item.x + 10, item.y))
-        setRecognition(page, emptySet(), rec, item.id)
+        session.value = MathSession(page, emptySet(), Box(item.x, item.y - item.size, item.x + 10, item.y), item.size,
+            reading = item.latex.ifBlank { item.source }, typed = item.source, lines = MathAi.lines(item.latex.ifBlank { item.source }), running = true, itemId = item.id)
+        runTask(null)
     }
 
-    private fun setRecognition(page: Int, ids: Set<Long>, rec: Recognition, itemId: Long? = null) {
-        val st = runCatching { Semantics.statement(rec.lines) }
-        val stmt = st.getOrNull()?.let { substituteVariables(it) }
-        session.value = MathSession(page, ids, rec, stmt, st.exceptionOrNull()?.message,
-            stmt?.let { runCatching { MathActions.suggest(it) }.getOrDefault(emptyList()) } ?: emptyList(), null, false, itemId)
-    }
-
-    /** The user corrected a symbol: relabel it, learn from it, re-read the layout. */
-    fun correctGlyph(index: Int, label: String) {
-        val s = session.value ?: return
-        val rec = s.recognition ?: return
-        val glyph = rec.glyphs.getOrNull(index) ?: return
-        g.calibration.add(Sample(label, glyph.strokes))
-        val glyphs = rec.glyphs.toMutableList<Glyph>().also { it[index] = glyph.relabel(label) }
-        val lines = recognizer().relayout(glyphs, rec.refHeight)
-        setRecognition(s.page, s.strokeIds, rec.copy(lines = lines, glyphs = glyphs), s.itemId)
-    }
-
+    /** The user typed a correction of the reading; it is used for the next task. */
     fun editSource(text: String) {
         val s = session.value ?: return
-        val lines = runCatching { TextParser.parse(text) }.getOrElse { toast.value = it.message; return }
-        val base = s.recognition ?: Recognition(lines, emptyList(), 40f, Box(0f, 0f, 0f, 0f))
-        setRecognition(s.page, s.strokeIds, base.copy(lines = lines, glyphs = emptyList()), s.itemId)
+        session.value = s.copy(typed = text.ifBlank { null }, lines = MathAi.lines(text.ifBlank { s.reading }))
     }
 
-    fun run(action: MathAction, params: Map<String, String>) = viewModelScope.launch {
+    /** Runs a follow-up task ("Solve for x", "Plot", a free question) or, with null, the most useful thing. */
+    fun runTask(task: String?) = viewModelScope.launch {
         val s = session.value ?: return@launch
-        val stmt = s.statement ?: return@launch
-        session.value = s.copy(running = true)
-        val r = withContext(Dispatchers.Default) {
-            runCatching { MathActions.run(stmt, action.id, params) }
-        }
-        session.value = session.value?.copy(running = false, result = r.getOrNull(), error = r.exceptionOrNull()?.let { (it as? MathError)?.message ?: "Could not compute: ${it.message}" })
+        if (needKey()) { session.value = s.copy(running = false, error = "Add your Gemini API key in Settings → Gemini."); return@launch }
+        session.value = s.copy(running = true, error = null)
+        val v = view
+        val strokes = if (v != null && s.strokeIds.isNotEmpty()) v.strokesById(s.page, s.strokeIds) else emptyList()
+        val parts = withContext(Dispatchers.Default) { images(s.page, strokes) } + Part.Text(MathAi.taskPrompt(task, s.typed))
+        val r = runCatching { ask(parts, MathAi.SOLVE_SYSTEM) }
+        val cur = session.value ?: return@launch
+        r.onSuccess { a ->
+            val reading = cur.typed ?: a.reading
+            session.value = cur.copy(running = false, reading = a.reading.ifBlank { cur.reading },
+                lines = MathAi.lines(reading.ifBlank { cur.reading }),
+                actions = a.actions.ifEmpty { cur.actions }, result = MathAi.toResult(a),
+                error = if (a.kind == "unreadable") (a.note ?: "Gemini couldn't read this. Try writing a little larger, or edit it as text.") else null)
+        }.onFailure { e -> session.value = cur.copy(running = false, error = friendly(e)) }
     }
 
     fun closeSession() { session.value = null }
@@ -212,41 +231,44 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun insertOnPage(node: MNode, below: Boolean = true) {
         val s = session.value ?: return
         val v = view ?: return
-        val rec = s.recognition
-        val st = settings.value
-        val size = ((rec?.refHeight ?: 40f) * 1.15f).coerceIn(32f, 90f)
-        val box = rec?.box
+        val size = (s.refHeight * 1.15f).coerceIn(32f, 90f)
+        val box = s.box
         val x = box?.left ?: 120f
         val y = if (box != null) (if (below) box.bottom + size * 1.6f else box.bottom) else 200f
-        v.addItem(s.page, PageItem(v.newId(), "math", node.toPlain(), node.toLatex(), x, y, size, font = st.mathFont))
+        v.addItem(s.page, PageItem(v.newId(), "math", node.toPlain(), node.toLatex(), x, y, size, font = settings.value.mathFont))
     }
 
-    /** Replaces the handwritten strokes with a neat typeset version: handwriting correction. */
+    /** Replaces the handwritten strokes with a neat typeset version of what Gemini read. */
     fun replaceInkWithNeat() {
         val s = session.value ?: return
         val v = view ?: return
-        val rec = s.recognition ?: return
-        if (rec.lines.isEmpty()) return
-        val size = (rec.refHeight * 1.2f).coerceIn(28f, 110f)
-        val source = rec.lines.joinToString("\n") { it.toPlain() }
-        val latex = rec.lines.joinToString(" \\\\ ") { it.toLatex() }
-        // baseline of the first line roughly where the writing sat
-        val y = rec.box.top + size * 0.85f
-        v.replaceStrokes(s.page, s.strokeIds, PageItem(v.newId(), "math", source, latex, rec.box.left, y, size, font = settings.value.mathFont))
+        val box = s.box ?: return
+        if (s.lines.isEmpty() || s.strokeIds.isEmpty()) return
+        val size = (s.refHeight * 1.2f).coerceIn(28f, 110f)
+        val source = s.lines.joinToString("\n") { it.toPlain() }
+        val latex = s.lines.joinToString(" \\\\ ") { it.toLatex() }
+        v.replaceStrokes(s.page, s.strokeIds, PageItem(v.newId(), "math", source, latex, box.left, box.top + size * 0.85f, size, font = settings.value.mathFont))
         closeSession()
     }
 
-    /** Handwritten words → typed text in the chosen calligraphy font. */
+    /** Handwritten words → typed text in the chosen calligraphy font, read by Gemini. */
     fun writeNeatText(page: Int, strokes: List<Stroke>) = viewModelScope.launch {
         val v = view ?: return@launch
-        if (g.ink.state.value != com.lungan.noteapp.recog.InkTextRecognizer.State.READY) {
-            toast.value = "Preparing handwriting model (one-time download, about 20 MB)…"
-            g.ink.prepare()
-        }
-        val text = g.ink.text(toR(strokes))
-        if (text.isBlank()) { toast.value = "Couldn't read that text. Try writing a little larger."; return@launch }
-        val b = Box.ofStrokes(toR(strokes))
-        val ref = MathRecognizer.referenceHeight(toR(strokes))
+        if (strokes.isEmpty() || needKey()) return@launch
+        val r = toR(strokes)
+        val ref = Expressions.referenceHeight(r)
+        toast.value = "Reading your handwriting…"
+        val text = runCatching {
+            geminiLock.withLock {
+                withContext(Dispatchers.IO) {
+                    g.gemini.generate(listOf(Part.Png(withContext(Dispatchers.Default) { InkImage.crop(r, ref) })), MathAi.TRANSCRIBE_SYSTEM)["text"]
+                        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: ""
+                }
+            }
+        }.getOrElse { toast.value = friendly(it); return@launch }.trim()
+        if (text.isBlank()) { toast.value = "Gemini couldn't read that text."; return@launch }
+        toast.value = null
+        val b = Box.ofStrokes(r)
         val size = (ref * 1.35f).coerceIn(28f, 120f)
         v.replaceStrokes(page, strokes.map { it.id }.toSet(), PageItem(v.newId(), "text", text, "", b.left, b.top + size * 0.85f, size, font = settings.value.textFont))
     }
@@ -255,105 +277,111 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     val ghosts = MutableStateFlow<List<Ghost>>(emptyList())
 
-    /** What a ghost on the page stands for. */
-    data class GhostTag(val ids: Set<Long>, val node: MNode?, val size: Float, val unreadable: String? = null)
+    /** What a ghost on the page stands for. [node] is the answer; [problem] explains a "?". */
+    data class GhostTag(val ids: Set<Long>, val node: MNode?, val size: Float, val problem: String? = null, val pending: Boolean = false, val retry: Boolean = false)
 
-    private val live = HashMap<Int, LiveMath>()
+    /** Answers already given, by the exact set of strokes they were read from. */
+    private val answered = HashMap<Set<Long>, MNode>()
+    private val inFlight = HashSet<Set<Long>>()
+    private var keyHintShown = false
 
-    /** Forget lines and answers whose ink was erased or changed. */
+    /** Forget answers whose ink was erased or changed. */
     private fun pruneGhosts(page: Int) {
         val v = view ?: return
         val alive = v.pages.getOrNull(page)?.strokes?.map { it.id }?.toSet() ?: return
-        live[page]?.forget(alive)
+        answered.keys.removeAll { ids -> ids.any { it !in alive } && v.pages.none { p -> p.strokes.any { s -> s.id in ids } } }
         ghosts.value = ghosts.value.filter { g -> g.page != page || (g.tag as? GhostTag)?.ids?.let { alive.containsAll(it) } != false }
     }
 
+    /**
+     * After a pause in writing: every expression touched by the new ink that ends in "=" is sent to
+     * Gemini (crop + whole page for context), and the answer is written after the "=".
+     */
     fun onInkIdle(page: Int, recent: List<Stroke>) = viewModelScope.launch {
         val v = view ?: return@launch
         pruneGhosts(page)
-        val all = v.pages[page].strokes
-        val cluster = withContext(Dispatchers.Default) { lineCluster(all, recent) }
-        if (cluster.isEmpty()) return@launch
-        val ids = cluster.map { it.id }.toSet()
-        val rec = withContext(Dispatchers.Default) { recognizer().recognize(toR(cluster)) }
-        if (rec.lines.isEmpty()) return@launch
-        val lm = live.getOrPut(page) { LiveMath() }
-        // every line is its own statement: equations written one under another form a system
-        val keyed = rec.lines.mapIndexed { i, l ->
-            val idx = rec.lineStrokes.getOrNull(i).orEmpty()
-            val k = idx.mapNotNull { cluster.getOrNull(it)?.id }.toSet().ifEmpty { ids }
-            l to k
+        val all = inkOf(v.pages[page].strokes)
+        val (questions, ref) = withContext(Dispatchers.Default) { Expressions.questions(all, recent.map { it.id }.toSet()) }
+        if (questions.isEmpty()) return@launch
+        if (!g.keys.hasKey) {
+            if (!keyHintShown) { keyHintShown = true; toast.value = "Add your Gemini API key in Settings → Gemini and live maths will answer every \"=\"." }
+            return@launch
         }
-        val outcome = withContext(Dispatchers.Default) {
-            keyed.dropLast(1).forEach { (l, k) -> lm.process(k, l) }
-            lm.process(keyed.last().second, keyed.last().first)
-        }
-        val line = rec.lines.last()
-        val lastIds = keyed.last().second
-        val lastGlyphs = rec.glyphs.filter { g -> g.strokeIndices.any { cluster.getOrNull(it)?.id in lastIds } }
-        // a new reading of this ink replaces the old ghost
-        ghosts.value = ghosts.value.filter { g -> g.page != page || (g.tag as? GhostTag)?.ids?.none { it in lastIds } != false }
-        val size = (rec.refHeight * 1.15f).coerceIn(28f, 100f)
-        val font = settings.value.mathFont
-        val endGlyph = lastGlyphs.ifEmpty { rec.glyphs }.maxByOrNull { it.box.right }
-        val x = (endGlyph?.box?.right ?: rec.box.right) + size * 0.35f
-        val y = (endGlyph?.box?.cy ?: rec.box.cy) + size * 0.3f
-        fun show(node: MNode, color: Int, tag: GhostTag, gx: Float = x, gy: Float = y) {
-            val laid: Laid = g.painter.layout(node, size, font, "ghost-${node.toPlain()}-$color")
-            ghosts.value = ghosts.value + Ghost(v.newId(), page, gx, gy, laid, color, font, tag)
-        }
-        when (outcome) {
-            is LiveMath.Outcome.Answer -> show(outcome.node, 0xFFC8553D.toInt(), GhostTag(lastIds, outcome.node, size))
-            is LiveMath.Outcome.Solved -> {
-                // the solution sits to the right of the last equation of the system
-                val gx = rec.box.right + size * 1.2f
-                val gy = rec.box.cy + size * 0.3f
-                val allIds = outcome.keys.flatten().toSet() + lastIds
-                ghosts.value = ghosts.value.filter { gh -> gh.page != page || (gh.tag as? GhostTag)?.ids?.none { it in allIds } != false }
-                show(outcome.node, 0xFF2E7D5B.toInt(), GhostTag(allIds, outcome.node, size), gx, gy)
+        for (q in questions) {
+            val ids = q.map { it.id }.toSet()
+            if (ids in inFlight) continue
+            val known = answered[ids]
+            if (known != null) {
+                if (ghosts.value.none { (it.tag as? GhostTag)?.ids == ids }) showGhost(page, q, ref, GhostTag(ids, known, size(ref)))
+                continue
             }
-            is LiveMath.Outcome.Unreadable -> {
-                // only hint when the line looks like maths with a question in it, not for ordinary writing
-                val hasEquals = runCatching { Semantics.prepare(line).any { it is MNode.Tok && it.text == "=" } }.getOrDefault(false)
-                if (!hasEquals) return@launch
-                val q = MNode.Tok("?", MNode.Kind.OP)
-                show(q, 0xFF8A8F98.toInt(), GhostTag(lastIds, null, size, outcome.reason.ifBlank { "Could not read this line" }))
-            }
-            else -> {}
+            launch { answer(page, q, ref) }
         }
     }
 
-    /** Tapping an answer keeps it on the page; tapping "?" opens the maths sheet to fix the reading. */
+    private fun size(ref: Float) = (ref * 1.15f).coerceIn(28f, 100f)
+
+    private suspend fun answer(page: Int, q: List<InkStroke>, ref: Float) {
+        val v = view ?: return
+        val ids = q.map { it.id }.toSet()
+        inFlight += ids
+        showGhost(page, q, ref, GhostTag(ids, null, size(ref), pending = true))
+        val strokes = v.strokesById(page, ids)
+        val result = runCatching {
+            val parts = withContext(Dispatchers.Default) { images(page, strokes) } + Part.Text("Work out what goes after the final \"=\" of image 1.")
+            ask(parts, MathAi.LIVE_SYSTEM)
+        }
+        inFlight -= ids
+        // the ink may have changed while Gemini was thinking
+        val still = v.pages.getOrNull(page)?.strokes?.map { it.id }?.toSet()?.containsAll(ids) == true
+        if (!still) { ghosts.value = ghosts.value.filter { (it.tag as? GhostTag)?.ids != ids }; return }
+        result.onSuccess { a ->
+            if (a.answered) {
+                val node = MathAi.node(a.answer!!)
+                answered[ids] = node
+                showGhost(page, q, ref, GhostTag(ids, node, size(ref)))
+            } else showGhost(page, q, ref, GhostTag(ids, null, size(ref), a.note ?: "Gemini read \"${a.reading}\" but couldn't work it out. Tap to open it."))
+        }.onFailure { e ->
+            val retry = e is GeminiException && (e.rateLimited || e.code >= 500) || e is java.io.IOException
+            showGhost(page, q, ref, GhostTag(ids, null, size(ref), friendly(e), retry = retry))
+        }
+    }
+
+    private fun showGhost(page: Int, q: List<InkStroke>, ref: Float, tag: GhostTag) {
+        val v = view ?: return
+        val box = Box.union(q.map { it.box })
+        // the answer sits just after the "=", on its line
+        val eq = q.filter { it.box.height < 0.3f * it.box.width }.maxByOrNull { it.box.right }?.box ?: box
+        val sz = tag.size
+        val node = tag.node ?: MNode.Tok(if (tag.pending) "…" else "?", MNode.Kind.OP)
+        val color = when { tag.node != null -> 0xFFC8553D.toInt(); else -> 0xFF8A8F98.toInt() }
+        val font = settings.value.mathFont
+        val laid: Laid = runCatching { g.painter.layout(node, sz, font, "ghost-${node.toPlain()}-$color") }.getOrNull() ?: return
+        val x = maxOf(eq.right, box.right) + sz * 0.35f
+        val y = eq.cy + sz * 0.3f
+        ghosts.value = ghosts.value.filter { (it.tag as? GhostTag)?.ids?.none { id -> id in tag.ids } != false } +
+            Ghost(v.newId(), page, x, y, laid, color, font, tag)
+    }
+
+    /** Tapping an answer keeps it on the page; tapping "?" retries or opens the maths sheet. */
     fun acceptGhost(gh: Ghost) {
         val v = view ?: return
         val tag = gh.tag as? GhostTag ?: return
-        ghosts.value = ghosts.value.filter { it.id != gh.id }
-        if (tag.unreadable != null || tag.node == null) {
+        if (tag.pending) return
+        if (tag.node == null) {
+            toast.value = tag.problem
             val strokes = v.pages[gh.page].strokes.filter { it.id in tag.ids }
-            if (strokes.isNotEmpty()) openMath(gh.page, strokes)
-            toast.value = tag.unreadable
+            if (tag.retry) {
+                val q = inkOf(strokes)
+                val ref = Expressions.localRef(inkOf(v.pages[gh.page].strokes), tag.ids)
+                viewModelScope.launch { answer(gh.page, q, ref) }
+            } else if (strokes.isNotEmpty()) {
+                ghosts.value = ghosts.value.filter { it.id != gh.id }
+                openMath(gh.page, strokes)
+            }
             return
         }
+        ghosts.value = ghosts.value.filter { it.id != gh.id }
         v.addItem(gh.page, PageItem(v.newId(), "math", tag.node.toPlain(), tag.node.toLatex(), gh.x, gh.y, tag.size, colorArgb = 0xFF1D2B44, font = gh.font))
     }
-
-    /** Strokes on the same line as the recent ones (the expression the user just wrote). */
-    private fun lineCluster(all: List<Stroke>, recent: List<Stroke>): List<Stroke> {
-        fun box(s: Stroke): Box { val b = com.lungan.noteapp.ink.InkGeometry.bounds(s); return Box(b[0], b[1], b[2], b[3]) }
-        var region = recent.map { box(it) }.reduce { a, b -> a.union(b) }
-        val ref = MathRecognizer.referenceHeight(toR(recent))
-        val chosen = LinkedHashSet<Stroke>(recent)
-        repeat(6) {
-            val grown = region.inflate(0f).let { Box(it.left - 2.2f * ref, it.top - 0.6f * ref, it.right + 2.2f * ref, it.bottom + 0.6f * ref) }
-            var added = false
-            for (s in all) if (s !in chosen && s.tool != "highlighter") {
-                val b = box(s)
-                if (b.intersects(grown) && abs(b.cy - region.cy) < maxOf(region.height, 1.3f * ref)) { chosen.add(s); region = region.union(b); added = true }
-            }
-            if (!added) return@repeat
-        }
-        return chosen.sortedBy { it.points.firstOrNull()?.t ?: 0L }
-    }
-
-    private fun substituteVariables(s: Statement): Statement = s
 }

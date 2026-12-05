@@ -40,7 +40,8 @@ data class AppSettings(
     val scribbleErase: Boolean = true,
     val holdToShape: Boolean = true,
     val holdMs: Int = 550,
-    val useMlKit: Boolean = true,
+    /** Gemini model id, e.g. gemini-3.8-flash. The API key itself is kept encrypted elsewhere. */
+    val geminiModel: String = com.lungan.noteapp.ai.GeminiClient.DEFAULT_MODEL,
     // look
     val mathFont: String = "caveat",
     val textFont: String = "dancingscript",
@@ -71,7 +72,7 @@ class SettingsRepository(private val context: Context) {
         val SCRIBBLE = booleanPreferencesKey("scribble_erase")
         val HOLD = booleanPreferencesKey("hold_to_shape")
         val HOLD_MS = intPreferencesKey("hold_ms")
-        val MLKIT = booleanPreferencesKey("use_mlkit")
+        val MODEL = stringPreferencesKey("gemini_model")
         val MATH_FONT = stringPreferencesKey("math_font")
         val TEXT_FONT = stringPreferencesKey("text_font")
         val PAPER = stringPreferencesKey("paper")
@@ -110,7 +111,7 @@ class SettingsRepository(private val context: Context) {
             scribbleErase = p[K.SCRIBBLE] ?: d.scribbleErase,
             holdToShape = p[K.HOLD] ?: d.holdToShape,
             holdMs = p[K.HOLD_MS] ?: d.holdMs,
-            useMlKit = p[K.MLKIT] ?: d.useMlKit,
+            geminiModel = p[K.MODEL] ?: d.geminiModel,
             mathFont = p[K.MATH_FONT] ?: d.mathFont,
             textFont = p[K.TEXT_FONT] ?: d.textFont,
             paper = p[K.PAPER] ?: d.paper,
@@ -128,7 +129,7 @@ class SettingsRepository(private val context: Context) {
             p[K.ERASER_END] = s.eraserEndErases; p[K.TWO] = s.twoFingerTap.name; p[K.THREE] = s.threeFingerTap.name
             p[K.LEARNED] = s.learnedKeys.entries.joinToString(",") { "${it.key}:${it.value.name}" }
             p[K.LIVE] = s.liveMath; p[K.LIVE_DELAY] = s.liveMathDelayMs; p[K.SCRIBBLE] = s.scribbleErase
-            p[K.HOLD] = s.holdToShape; p[K.HOLD_MS] = s.holdMs; p[K.MLKIT] = s.useMlKit
+            p[K.HOLD] = s.holdToShape; p[K.HOLD_MS] = s.holdMs; p[K.MODEL] = s.geminiModel
             p[K.MATH_FONT] = s.mathFont; p[K.TEXT_FONT] = s.textFont; p[K.PAPER] = s.paper; p[K.ERASER_R] = s.eraserRadius
         }
     }
