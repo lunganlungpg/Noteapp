@@ -1,52 +1,35 @@
 package com.lungan.noteapp
 
-import android.os.Build
 import android.os.Bundle
-import android.view.Display
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
-import androidx.compose.ui.Modifier
-import com.lungan.noteapp.ui.navigation.NoteAppNavigation
+import com.lungan.noteapp.pen.PenKeys
+import com.lungan.noteapp.ui.AppNavigation
 import com.lungan.noteapp.ui.theme.NoteappTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Request the highest available refresh rate so 144Hz tablets
-        // (e.g. Xiaomi Pad 8) render ink smoothly.
         requestHighRefreshRate()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent {
-            NoteappTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    NoteAppNavigation()
-                }
-            }
-        }
+        setContent { NoteappTheme { AppNavigation() } }
     }
 
     /**
-     * Pick the highest-refresh-rate display mode available.
-     * Safe on API < 23 (no Display.getSupportedModes).
+     * Pen buttons and pen gestures (double tap, squeeze) arrive as key events. Catching them
+     * here means they work whichever view has focus.
      */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        PenKeys.dispatch(event) || super.dispatchKeyEvent(event)
+
+    /** 144 Hz on the Xiaomi Pad 8: pick the fastest mode at the current resolution. */
     private fun requestHighRefreshRate() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val display: Display = display ?: return
-        val modes = display.supportedModes
-        if (modes.isEmpty()) return
-        // Prefer the mode with the highest refresh rate at the current resolution.
-        val current = display.mode
-        val best = modes
-            .filter { it.physicalWidth == current.physicalWidth &&
-                      it.physicalHeight == current.physicalHeight }
-            .maxByOrNull { it.refreshRate }
-            ?: modes.maxByOrNull { it.refreshRate }
-            ?: return
-        val params = window.attributes
-        params.preferredDisplayModeId = best.modeId
-        window.attributes = params
+        val d = display ?: return
+        val cur = d.mode
+        val best = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.also { it.preferredDisplayModeId = best.modeId }
     }
 }

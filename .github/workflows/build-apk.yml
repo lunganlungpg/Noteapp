@@ -1,42 +1,60 @@
-name: Build and Upload APK
+name: Build and test
 
 on:
   push:
-    branches: [ main ]
+    branches: ["**"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          java-version: "17"
+          distribution: temurin
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure offline KaTeX and font assets
-        run: |
-          if [ ! -f app/src/main/assets/katex/katex.min.js ]; then
-            bash tools/setup_assets.sh
-          fi
+      - name: Unit tests (maths engine and handwriting recogniser)
+        run: ./gradlew --no-configuration-cache testDebugUnitTest
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+      - name: Build debug APK
+        run: ./gradlew --no-configuration-cache assembleDebug
 
-      - name: Create Release and Upload APK
-        uses: softprops/action-gh-release@v2
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: v1.0-debug
-          files: app/build/outputs/apk/debug/app-debug.apk
-          
+          name: Noteapp-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: app/build/reports/tests/
+
+      - name: Publish release (main only)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Noteapp-v2.0-debug.apk
+          gh release delete v2.0-debug --yes --cleanup-tag 2>/dev/null || true
+          gh release create v2.0-debug Noteapp-v2.0-debug.apk \
+            --title "Noteapp 2.0 (debug build)" \
+            --notes "Built from ${GITHUB_SHA::7}. Install on an Android tablet (allow installs from this source)."
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -64,6 +64,8 @@ data class PageEntity(
     val rawText: String = "",
     val mathText: String = "",
     val lastResult: String? = null,
+    /** Typeset maths and text placed on the page (v2). */
+    val itemsJson: String = "[]",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )

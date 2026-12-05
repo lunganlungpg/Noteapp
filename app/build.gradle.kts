@@ -14,8 +14,8 @@ android {
         applicationId = "com.lungan.noteapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }
@@ -41,6 +41,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -82,13 +83,13 @@ dependencies {
     // ML Kit Digital Ink Recognition (handwriting)
     implementation("com.google.mlkit:digital-ink-recognition:18.1.0")
 
-    // Expression evaluation
-    implementation("net.objecthunter:exp4j:0.4.8")
-
     // Coroutines & Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // Unit tests for the maths engine and recogniser (pure Kotlin, run on the JVM)
+    testImplementation("junit:junit:4.13.2")
 
     // DocumentFile / FileProvider for export
     implementation("androidx.documentfile:documentfile:1.0.1")
