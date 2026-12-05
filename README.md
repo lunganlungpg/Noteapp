@@ -18,7 +18,8 @@ A native Android tablet notebook (Kotlin, Jetpack Compose) built for stylus work
 | 📳 **Haptics** | Ticks on tool changes and erasing, a click when a shape snaps, confirmation when maths is accepted. Follows the system touch-feedback setting |
 | 🧠 **Reads handwritten maths with Gemini** | Fractions, powers, √, ∫ with limits, Σ, lim, matrices, cursive letters, several lines at once |
 | ⚡ **Live maths** | Write `12 × 7 =` and Gemini's answer appears in calligraphy; tap it to keep it. Values, matrices and equations anywhere on the page are used |
-| 🪄 **Handwriting correction** | Lasso your scribble → *Replace ink with neat version* rewrites it, aligned like LaTeX, in Caveat, Kalam, Dancing Script, Great Vibes and more |
+| 🪄 **Doodle → calligraphy** | Lasso any handwriting → **Calligraphy**: Gemini reads it (words or maths, with optional spelling fix), every font previews *your* words, and it replaces the doodle or goes below it. Tap typeset writing → *Change font or words…* |
+| 🔤 **Your own fonts** | Add any `.ttf` / `.otf` (your handwriting font or a calligraphy font) from the font picker; mark it *Use for maths* to typeset answers in it |
 | ➗ **Plays with the maths** | Solve, simplify, expand, factor, differentiate, integrate, limits, Taylor series, plots, matrices, statistics tests and ANOVA, with worked steps |
 | ✨ **Smart ink** | Scribble over ink to erase it; draw a line, circle, triangle or box and hold still to snap it perfect |
 | 📄 **Notebooks** | Covers, grid/ruled/dotted/blank paper, continuous pages, pinch zoom, search, PDF export |

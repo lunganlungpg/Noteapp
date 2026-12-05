@@ -51,6 +51,9 @@ import com.lungan.noteapp.pen.PenKeys
 import com.lungan.noteapp.pen.SystemPen
 import com.lungan.noteapp.pen.SystemPenInfo
 import com.lungan.noteapp.ui.math.ActionPanel
+import com.lungan.noteapp.ui.fonts.FontGallery
+import com.lungan.noteapp.ui.fonts.FontSample
+import com.lungan.noteapp.ai.MathAi
 import com.lungan.noteapp.ui.math.MathText
 import com.lungan.noteapp.ui.math.ResultCard
 import com.lungan.noteapp.ui.theme.PenColors
@@ -69,6 +72,7 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
     val paper by vm.paper.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
     val ghosts by vm.ghosts.collectAsStateWithLifecycle()
+    val calligraphy by vm.calligraphy.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
     val sys by remember { SystemPen.observe(ctx) }.collectAsStateWithLifecycle(SystemPenInfo())
     val scope = rememberCoroutineScope()
@@ -218,6 +222,7 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
                 SelectionMenu(
                     onMath = { vm.openMath(sel.page, view.strokesById(sel.page, sel.strokeIds)); view.clearSelection() },
                     onText = { vm.writeNeatText(sel.page, view.strokesById(sel.page, sel.strokeIds)); view.clearSelection() },
+                    onCalligraphy = { vm.startCalligraphy(sel.page, view.strokesById(sel.page, sel.strokeIds)); view.clearSelection() },
                     onDelete = { view.deleteSelection() },
                     onDuplicate = { view.duplicateSelection() },
                     onColor = { view.recolorSelection(it.toArgb()) },
@@ -232,6 +237,7 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
                 Surface(shape = RoundedCornerShape(16.dp), shadowElevation = 8.dp, tonalElevation = 2.dp) {
                     Column(Modifier.width(230.dp).padding(6.dp)) {
                         if (item.kind == "math") MenuRow(Icons.Rounded.Functions, "Maths actions") { itemMenu = null; vm.openItem(page, item) }
+                        MenuRow(Icons.Rounded.AutoFixHigh, "Change font or words…") { itemMenu = null; vm.restyleItem(page, item) }
                         MenuRow(Icons.Rounded.TextFields, "Next font") {
                             val all = com.lungan.noteapp.typeset.FontCatalog.all
                             val next = all[(all.indexOfFirst { it.key == item.font } + 1) % all.size]
@@ -253,6 +259,12 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
         AlertDialog(onDismissRequest = { renaming = false }, title = { Text("Rename note") },
             text = { OutlinedTextField(t, { t = it }, singleLine = true) },
             confirmButton = { TextButton(onClick = { vm.rename(t.ifBlank { "Untitled" }); renaming = false }) { Text("Save") } })
+    }
+
+    calligraphy?.let { d ->
+        ModalBottomSheet(onDismissRequest = { vm.closeCalligraphy() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            CalligraphySheet(d, vm)
+        }
     }
 
     session?.let { s ->
@@ -314,18 +326,61 @@ private fun PenPanel(color: Color, onColor: (Color) -> Unit, width: Float, onWid
 }
 
 @Composable
-private fun SelectionMenu(onMath: () -> Unit, onText: () -> Unit, onDelete: () -> Unit, onDuplicate: () -> Unit, onColor: (Color) -> Unit, hasInk: Boolean) {
+private fun SelectionMenu(onMath: () -> Unit, onText: () -> Unit, onCalligraphy: () -> Unit, onDelete: () -> Unit, onDuplicate: () -> Unit, onColor: (Color) -> Unit, hasInk: Boolean) {
     var colors by remember { mutableStateOf(false) }
     Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 10.dp, tonalElevation = 2.dp) {
         Row(Modifier.padding(4.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             if (hasInk) {
                 TextButton(onClick = onMath) { Icon(Icons.Rounded.Functions, null); Spacer(Modifier.width(6.dp)); Text("Read maths") }
-                TextButton(onClick = onText) { Icon(Icons.Rounded.AutoFixHigh, null); Spacer(Modifier.width(6.dp)); Text("Write neatly") }
+                TextButton(onClick = onCalligraphy) { Icon(Icons.Rounded.AutoFixHigh, null); Spacer(Modifier.width(6.dp)); Text("Calligraphy") }
             }
             IconButton(onClick = { colors = !colors }) { Icon(Icons.Rounded.Palette, "Colour") }
             if (colors) for (c in PenColors.take(5)) Box(Modifier.padding(2.dp).size(24.dp).clip(CircleShape).background(c).clickable { onColor(c) })
             IconButton(onClick = onDuplicate) { Icon(Icons.Rounded.ContentCopy, "Duplicate") }
             IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, "Delete", tint = Terracotta) }
+        }
+    }
+}
+
+/** Doodle → calligraphy: what Gemini read (editable), spelling fix, and every font previewing the user's own words. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CalligraphySheet(d: EditorViewModel.CalligraphyDraft, vm: EditorViewModel) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (d.itemId != null) "Change font" else "Turn into calligraphy", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+            if (d.reading) {
+                Text("Gemini is reading…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp)); CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            }
+        }
+        d.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (!d.reading) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!d.maths, { vm.updateCalligraphy { it.copy(maths = false, text = it.text.ifBlank { it.latex }) } }, label = { Text("Words") })
+                FilterChip(d.maths, { vm.updateCalligraphy { it.copy(maths = true, latex = it.latex.ifBlank { it.text }) } }, label = { Text("Maths") })
+            }
+            if (d.maths) {
+                OutlinedTextField(d.latex, { s -> vm.updateCalligraphy { it.copy(latex = s) } }, modifier = Modifier.fillMaxWidth(),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace), label = { Text("Maths (LaTeX or plain: x^2, \\frac{1}{2})") })
+            } else {
+                val fixable = d.corrected.isNotBlank() && d.corrected != d.text
+                if (fixable) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(d.useCorrected, { b -> vm.updateCalligraphy { it.copy(useCorrected = b) } })
+                    Spacer(Modifier.width(10.dp)); Text("Fix spelling and punctuation")
+                }
+                OutlinedTextField(if (d.useCorrected && fixable) d.corrected else d.text,
+                    { s -> vm.updateCalligraphy { if (it.useCorrected && fixable) it.copy(corrected = s) else it.copy(text = s, corrected = s) } },
+                    modifier = Modifier.fillMaxWidth(), label = { Text("Words") })
+            }
+            val sample = if (d.maths) FontSample.Maths(MathAi.lines(d.latex)) else FontSample.Words(d.output.ifBlank { "Your words" })
+            Text("Choose a font", style = MaterialTheme.typography.titleMedium)
+            FontGallery(d.font, sample, mathOnly = false) { k -> vm.updateCalligraphy { it.copy(font = k) } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(enabled = d.output.isNotBlank(), onClick = { vm.applyCalligraphy(keepInk = false) }) { Text(if (d.itemId != null) "Apply" else "Replace my doodle") }
+                if (d.itemId == null) OutlinedButton(enabled = d.output.isNotBlank(), onClick = { vm.applyCalligraphy(keepInk = true) }) { Text("Keep doodle, add below") }
+                TextButton(onClick = { vm.closeCalligraphy() }) { Text("Cancel") }
+            }
         }
     }
 }

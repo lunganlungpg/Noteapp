@@ -36,7 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import com.lungan.noteapp.typeset.FontCatalog
+import com.lungan.noteapp.ui.fonts.FontGallery
+import com.lungan.noteapp.ui.fonts.FontSample
 import com.lungan.noteapp.ui.math.MathText
 import com.lungan.noteapp.math.TextParser
 import kotlinx.coroutines.launch
@@ -148,6 +149,7 @@ fun SettingsScreen(onBack: () -> Unit, onPenLab: () -> Unit) {
             }
             Section("Handwriting fonts") {
                 Text("Maths is rewritten in", style = MaterialTheme.typography.titleMedium)
+                Text("Add your own .ttf / .otf fonts with the last card; turn on \"Use for maths\" to see them here.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FontPicker(s.mathFont, mathOnly = true) { v -> update { it.copy(mathFont = v) } }
                 Text("Text is rewritten in", style = MaterialTheme.typography.titleMedium)
                 FontPicker(s.textFont, mathOnly = false) { v -> update { it.copy(textFont = v) } }
@@ -208,23 +210,12 @@ private fun GeminiSettings(model: String, onModel: (String) -> Unit) {
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FontPicker(selected: String, mathOnly: Boolean, onPick: (String) -> Unit) {
-    val sample = remember { TextParser.parse("x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}") }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (f in FontCatalog.all.filter { !mathOnly || it.mathFriendly || it.key == selected }) {
-            Surface(onClick = { onPick(f.key) }, shape = RoundedCornerShape(16.dp),
-                color = if (f.key == selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
-                Column(Modifier.padding(12.dp).width(250.dp)) {
-                    if (mathOnly) MathText(sample, sizeSp = 24f, font = f.key)
-                    else Text("The quick brown fox", fontFamily = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(f.res)), fontSize = 26.sp)
-                    Text(f.name, style = MaterialTheme.typography.titleMedium)
-                    Text(f.note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+    val sample = remember(mathOnly) {
+        if (mathOnly) FontSample.Maths(TextParser.parse("x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}")) else FontSample.Words("The quick brown fox")
     }
+    FontGallery(selected, sample, mathOnly, onPick)
 }
 
 // ---- Pen Lab ---------------------------------------------------------------------------------
