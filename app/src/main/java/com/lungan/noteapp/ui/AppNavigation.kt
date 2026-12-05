@@ -11,7 +11,6 @@ import com.lungan.noteapp.ui.editor.EditorScreen
 import com.lungan.noteapp.ui.lab.MathLabScreen
 import com.lungan.noteapp.ui.library.LibraryScreen
 import com.lungan.noteapp.ui.library.NotebookScreen
-import com.lungan.noteapp.ui.settings.CalibrationScreen
 import com.lungan.noteapp.ui.settings.PenLabScreen
 import com.lungan.noteapp.ui.settings.SettingsScreen
 
@@ -25,7 +24,6 @@ fun AppNavigation() {
                 onOpenNote = { nav.navigate("editor/$it") },
                 onOpenNotebook = { nav.navigate("notebook/$it") },
                 onLab = { lab("") },
-                onCalibrate = { nav.navigate("calibrate") },
                 onSettings = { nav.navigate("settings") }
             )
         }
@@ -38,8 +36,7 @@ fun AppNavigation() {
         composable("lab?src={src}", listOf(navArgument("src") { type = NavType.StringType; defaultValue = "" })) { e ->
             MathLabScreen(e.arguments?.getString("src") ?: "", onBack = { nav.popBackStack() })
         }
-        composable("calibrate") { CalibrationScreen(onBack = { nav.popBackStack() }) }
-        composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }, onPenLab = { nav.navigate("penlab") }, onCalibrate = { nav.navigate("calibrate") }) }
+        composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }, onPenLab = { nav.navigate("penlab") }) }
         composable("penlab") { PenLabScreen(onBack = { nav.popBackStack() }) }
     }
 }

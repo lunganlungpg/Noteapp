@@ -1,0 +1,180 @@
+package com.lungan.noteapp.ai
+
+import com.lungan.noteapp.math.MNode
+import com.lungan.noteapp.math.MathResult
+import com.lungan.noteapp.math.PlotSpec
+import com.lungan.noteapp.math.Semantics
+import com.lungan.noteapp.math.StatRow
+import com.lungan.noteapp.math.Step
+import com.lungan.noteapp.math.TextParser
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+
+/** What Gemini made of some handwritten maths. LaTeX strings have no $ signs. */
+data class AiResult(
+    val reading: String,
+    val kind: String,
+    val answer: String?,
+    val steps: List<Pair<String, String?>> = emptyList(),
+    val note: String? = null,
+    val actions: List<String> = emptyList(),
+    val title: String? = null,
+    val plot: List<String> = emptyList(),
+    val plotVariable: String? = null,
+    val table: List<List<String>> = emptyList()
+) {
+    val answered get() = kind != "unreadable" && !answer.isNullOrBlank()
+}
+
+/** Prompts, response schema and conversions between Gemini's replies and the app's maths types. */
+object MathAi {
+
+    private const val READING_RULES = """
+Handwriting notes: the writer's x may look like ")(" , "2c" or a curly "x"; a looped d is d; "÷" and "/" mean division;
+a horizontal bar with things above and below is a fraction; |A| around a matrix name is its determinant; A′, A' or Aᵀ is the
+transpose; A⁻¹ is the inverse; adj A is the adjugate; ∫ with numbers at its ends is a definite integral; "d/dx" or a
+stacked d over dx is a derivative. A small number or "#" followed by a full stop at the very start of a line ("1.", "2)")
+is a list label, not part of the maths. Ignore drawings, shapes and frames."""
+
+    const val LIVE_SYSTEM = """You are the maths engine of a handwriting note-taking app.
+You get two images: (1) a crop of ONE handwritten line the user just finished, usually ending with "=";
+(2) the whole page, with that line outlined in orange, for context.
+Read the cropped line exactly as written, then compute the value that belongs after its final "=".
+Use what is written elsewhere on the page when the line refers to it: values like "x = 3, y = 4", matrices like
+"A = [1 2; 3 4]", and systems of equations (e.g. two equations in x and y, then "x =" asks for x).
+$READING_RULES
+Answer rules:
+- Exact where natural (fractions, surds, π, e); otherwise decimals to 6 significant figures, no trailing zeros.
+- Simplify symbolic results (sin θ / cos θ = tan θ). Indefinite integrals end with + C.
+- Matrices as \begin{bmatrix}…\end{bmatrix}. Several requested values: "x = 3, y = -2".
+- Division by zero: answer "\text{undefined}". Anything else impossible: kind "unreadable" with a one-sentence note.
+- "answer" must not repeat the left side or the "=" sign.
+- "reading" and "answer" are LaTeX without $ signs. Steps: at most 4, very short."""
+
+    const val SOLVE_SYSTEM = """You are the maths engine of a handwriting note-taking app, covering arithmetic, algebra
+(linear, quadratic, polynomial, systems, inequalities), trigonometry, calculus (limits, derivatives, integrals, series,
+ODEs), matrices (determinant, inverse, transpose, adjugate, rank, eigenvalues, RREF), and statistics (descriptive
+statistics, regression, z/t/chi-square tests, one- and two-way ANOVA, confidence intervals).
+You get a crop of the user's handwriting and usually the whole page (the crop is outlined in orange) for context.
+Read the handwriting exactly, then do the requested task — or, if there is none, the most useful thing
+(solve an equation or system, evaluate, simplify, or summarise data).
+$READING_RULES
+Rules:
+- Show clear working in "steps": each step a short caption and, when useful, the LaTeX at that point (max 10 steps).
+- "answer" is the final result in LaTeX (no $ signs). For a test, put the decision in "note" and the key numbers
+  (statistic, df, p-value, critical value) in "table" as rows of [label, value]; for ANOVA put the full table there
+  with a header row.
+- "actions": 4 to 8 short follow-ups the user may want next (e.g. "Solve for x", "Plot", "Factorise", "Eigenvalues",
+  "One-way ANOVA", "Explain step by step").
+- If a graph helps, "plot" lists functions in plain text using one variable (e.g. "x^2 - 3*x + 2", "sin(x)").
+- Exact where natural, otherwise 6 significant figures."""
+
+    const val TRANSCRIBE_SYSTEM = """Transcribe the handwritten text in the image exactly, keeping line breaks.
+Reply with the text only, no quotes or comments. If it is maths, write it in plain readable form (e.g. x^2 + 3x = 7)."""
+
+    private fun str() = buildJsonObject { put("type", "STRING") }
+    private fun strArray() = buildJsonObject { put("type", "ARRAY"); put("items", str()) }
+
+    val schema: JsonObject = buildJsonObject {
+        put("type", "OBJECT")
+        put("properties", buildJsonObject {
+            put("reading", str())
+            put("kind", buildJsonObject {
+                put("type", "STRING")
+                put("enum", buildJsonArray { listOf("answer", "solution", "definition", "statement", "unreadable").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            })
+            put("title", str())
+            put("answer", str())
+            put("note", str())
+            put("steps", buildJsonObject {
+                put("type", "ARRAY")
+                put("items", buildJsonObject {
+                    put("type", "OBJECT")
+                    put("properties", buildJsonObject { put("caption", str()); put("latex", str()) })
+                    put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("caption")) })
+                })
+            })
+            put("actions", strArray())
+            put("plot", strArray())
+            put("plot_variable", str())
+            put("table", buildJsonObject { put("type", "ARRAY"); put("items", strArray()) })
+        })
+        put("required", buildJsonArray { listOf("reading", "kind").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+    }
+
+    fun parse(o: JsonObject): AiResult = AiResult(
+        reading = o["reading"].str() ?: "",
+        kind = o["kind"].str() ?: "answer",
+        answer = o["answer"].str(),
+        steps = (o["steps"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { s ->
+            val so = s as? JsonObject ?: return@mapNotNull null
+            val c = so["caption"].str() ?: return@mapNotNull null
+            c to so["latex"].str()
+        } ?: emptyList(),
+        note = o["note"].str(),
+        actions = (o["actions"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.str() }?.distinct()?.take(8) ?: emptyList(),
+        title = o["title"].str(),
+        plot = (o["plot"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.str() } ?: emptyList(),
+        plotVariable = o["plot_variable"].str(),
+        table = (o["table"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { r -> (r as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.str() ?: "" } } ?: emptyList()
+    )
+
+    /** The text that asks Gemini for a task on the sheet (null task = the most useful thing). */
+    fun taskPrompt(task: String?, typed: String?): String = buildString {
+        if (typed != null) append("The maths (typed by the user, use this instead of reading the image): ").append(typed).append('\n')
+        append(if (task.isNullOrBlank()) "Task: do the most useful thing with it." else "Task: $task")
+    }
+
+    // ---- LaTeX → typeset trees, drawn in the handwriting fonts --------------------------------
+
+    private val TEXT = Regex("""^\\(?:text|mathrm|textbf)\{([^{}]*)}$""")
+
+    fun cleanLatex(s: String): String = s.trim().removePrefix("$$").removeSuffix("$$").removePrefix("$").removeSuffix("$")
+        .replace("\\left", "").replace("\\right", "").replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
+        .replace("\\displaystyle", "").replace("\\,", " ").replace("\\;", " ").replace("\\!", "").replace("\\quad", "  ")
+        .replace(Regex("""\\(?:mathrm|text|operatorname)\{([A-Za-z]+)}""")) { m -> if (m.groupValues[1].length > 1) m.groupValues[1] else m.groupValues[1] }
+        .trim()
+
+    /** Typesets LaTeX from Gemini; falls back to plain text in the handwriting font. */
+    fun node(latex: String): MNode {
+        val t = latex.trim()
+        TEXT.matchEntire(t)?.let { return MNode.Tok(it.groupValues[1], MNode.Kind.TEXT) }
+        val c = cleanLatex(t)
+        return runCatching {
+            val lines = TextParser.parse(c.replace("\\\\", "\n"))
+            when {
+                lines.isEmpty() -> MNode.Tok(c, MNode.Kind.TEXT)
+                lines.size == 1 -> lines[0]
+                else -> MNode.Row(lines.flatMapIndexed { i, l -> if (i > 0) listOf(MNode.Tok(",", MNode.Kind.OP), l) else listOf(l) })
+            }
+        }.getOrElse { MNode.Tok(c, MNode.Kind.TEXT) }
+    }
+
+    fun lines(latex: String): List<MNode> {
+        val c = cleanLatex(latex)
+        if (c.isEmpty()) return emptyList()
+        return runCatching { TextParser.parse(c.replace("\\\\", "\n")) }.getOrElse { listOf(MNode.Tok(c, MNode.Kind.TEXT)) }
+    }
+
+    fun toResult(r: AiResult): MathResult {
+        val plot = if (r.plot.isEmpty()) null else runCatching {
+            val fs = r.plot.map { Semantics.expr(TextParser.parseOne(it)) }
+            PlotSpec(fs, r.plotVariable ?: "x")
+        }.getOrNull()
+        val table = r.table.takeIf { it.isNotEmpty() && it.any { row -> row.size > 2 } }
+        val rows = if (table == null) r.table.filter { it.size == 2 }.map { StatRow(it[0], it[1]) } else emptyList()
+        return MathResult(
+            title = r.title ?: if (r.kind == "unreadable") "Couldn't work this out" else "Gemini",
+            answer = r.answer?.let { node(it) },
+            steps = r.steps.map { (c, l) -> Step(c, l?.let { node(it) }) },
+            rows = rows,
+            note = r.note,
+            table = table,
+            plot = plot
+        )
+    }
+}

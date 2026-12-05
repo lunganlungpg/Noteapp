@@ -207,7 +207,7 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
         // live maths status
         if (settings.liveMath) {
             Surface(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(16.dp), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
-                Text("Live maths: write  6+1=   2x+3=7   A⁻¹=   d/dx x²=  · tap an answer to keep it, tap ? to fix", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                Text("Live maths by Gemini: end a line with  =  and the answer appears · tap it to keep it · tap ? to retry or fix", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
             }
         }
 
@@ -334,61 +334,45 @@ private fun SelectionMenu(onMath: () -> Unit, onText: () -> Unit, onDelete: () -
 @Composable
 private fun MathSheet(s: MathSession, font: String, vm: EditorViewModel, onOpenLab: (String) -> Unit) {
     val clip = LocalClipboardManager.current
-    var editing by remember(s.recognition) { mutableStateOf(false) }
-    var correcting by remember { mutableStateOf<Int?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var question by remember { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Your maths", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-            if (s.running) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            if (s.running) {
+                Text("Gemini is working…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            }
         }
         if (s.lines.isNotEmpty()) {
             Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFFFFFDF8), border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                 Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(16.dp)) { MathText(s.lines, sizeSp = 36f, font = font, color = Color(0xFF1D2B44)) }
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (s.recognition?.glyphs?.isNotEmpty() == true) FilledTonalButton(onClick = { vm.replaceInkWithNeat() }) { Icon(Icons.Rounded.AutoFixHigh, null); Spacer(Modifier.width(6.dp)); Text("Replace ink with neat version") }
-            OutlinedButton(onClick = { editing = !editing }) { Text(if (editing) "Done editing" else "Edit as text") }
-            OutlinedButton(onClick = { clip.setText(AnnotatedString(s.lines.joinToString(" \\\\ ") { it.toLatex() })) }) { Text("Copy LaTeX") }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (s.strokeIds.isNotEmpty() && s.lines.isNotEmpty()) FilledTonalButton(onClick = { vm.replaceInkWithNeat() }) { Icon(Icons.Rounded.AutoFixHigh, null); Spacer(Modifier.width(6.dp)); Text("Replace ink with neat version") }
+            OutlinedButton(onClick = { editing = !editing }) { Text(if (editing) "Done" else "Fix the reading") }
+            OutlinedButton(onClick = { clip.setText(AnnotatedString(s.typed ?: s.reading)) }) { Text("Copy LaTeX") }
             OutlinedButton(onClick = { onOpenLab(s.lines.joinToString("\n") { it.toPlain() }) }) { Text("Open in Math Lab") }
         }
         if (editing) {
-            var t by remember(s.recognition) { mutableStateOf(s.lines.joinToString("\n") { it.toPlain() }) }
+            var t by remember(s.reading) { mutableStateOf(s.typed ?: s.reading) }
             OutlinedTextField(t, { t = it; vm.editSource(it) }, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-                label = { Text("Typed form: x^2, sqrt(2), int_0^1 x dx, [[1,2],[3,4]]") })
-        }
-        // symbol-by-symbol correction: tap one to fix it; the app learns your handwriting from it
-        s.recognition?.glyphs?.takeIf { it.isNotEmpty() }?.let { glyphs ->
-            Text("Tap a symbol that was misread", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                glyphs.withIndex().sortedBy { it.value.box.left }.forEach { (i, gl) ->
-                    val low = gl.confidence < 0.45f
-                    AssistChip(onClick = { correcting = i }, label = { Text(gl.label, style = MaterialTheme.typography.titleMedium) },
-                        colors = AssistChipDefaults.assistChipColors(containerColor = if (low) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent))
-                }
-            }
+                label = { Text("What it should say: x^2, sqrt(2), int_0^1 x dx, [[1,2],[3,4]]") })
+            Button(enabled = !s.running, onClick = { editing = false; vm.runTask(null) }) { Text("Solve this instead") }
         }
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (s.actions.isNotEmpty()) ActionPanel(s.actions) { a, p -> vm.run(a, p) }
-        s.result?.let { ResultCard(it, font) { node -> vm.insertOnPage(node) } }
-    }
-    correcting?.let { i ->
-        val gl = s.recognition?.glyphs?.getOrNull(i)
-        if (gl != null) {
-            var custom by remember { mutableStateOf("") }
-            AlertDialog(onDismissRequest = { correcting = null }, title = { Text("What is this symbol?") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val opts = (gl.candidates.map { it.label } + listOf("x", "y", "1", "7", "2", "z", "+", "×", "−", "=", "(", ")", "√", "∫", "π")).distinct().take(18)
-                            for (o in opts) SuggestionChip(onClick = { vm.correctGlyph(i, o); correcting = null }, label = { Text(o, style = MaterialTheme.typography.titleMedium) })
-                        }
-                        OutlinedTextField(custom, { custom = it.take(3) }, label = { Text("Or type it") }, singleLine = true)
-                    }
-                },
-                confirmButton = { TextButton(onClick = { if (custom.isNotBlank()) vm.correctGlyph(i, custom.trim()); correcting = null }) { Text("Use") } },
-                dismissButton = { TextButton(onClick = { correcting = null }) { Text("Cancel") } })
+        if (s.actions.isNotEmpty()) {
+            Text("Next", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (a in s.actions) AssistChip(enabled = !s.running, onClick = { vm.runTask(a) }, label = { Text(a) })
+            }
         }
+        OutlinedTextField(question, { question = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("Ask Gemini about this (e.g. \"solve for y\", \"run a t-test at 5%\")") },
+            trailingIcon = { TextButton(enabled = question.isNotBlank() && !s.running, onClick = { vm.runTask(question.trim()); question = "" }) { Text("Ask") } })
+        s.result?.let { ResultCard(it, font) { node -> vm.insertOnPage(node) } }
     }
 }
 

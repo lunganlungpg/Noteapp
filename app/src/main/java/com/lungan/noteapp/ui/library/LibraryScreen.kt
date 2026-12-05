@@ -83,7 +83,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(onOpenNote: (Long) -> Unit, onOpenNotebook: (Long) -> Unit, onLab: () -> Unit, onCalibrate: () -> Unit, onSettings: () -> Unit) {
+fun LibraryScreen(onOpenNote: (Long) -> Unit, onOpenNotebook: (Long) -> Unit, onLab: () -> Unit, onSettings: () -> Unit) {
     val vm: LibraryViewModel = viewModel()
     val notebooks by vm.notebooks.collectAsStateWithLifecycle()
     val recent by vm.recent.collectAsStateWithLifecycle()
@@ -108,7 +108,6 @@ fun LibraryScreen(onOpenNote: (Long) -> Unit, onOpenNotebook: (Long) -> Unit, on
                     }
                     FilledTonalButton(onClick = onLab) { Icon(Icons.Rounded.Functions, null); Spacer(Modifier.width(6.dp)); Text("Math Lab") }
                     Spacer(Modifier.width(8.dp))
-                    IconButton(onClick = onCalibrate) { Icon(Icons.Rounded.Draw, "Teach my handwriting") }
                     IconButton(onClick = onSettings) { Icon(Icons.Rounded.Settings, "Settings") }
                 }
             }

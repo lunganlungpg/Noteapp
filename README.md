@@ -1,11 +1,11 @@
-# Noteapp 2.0
+# Noteapp 3.0
 
-**Doodle maths with a pen. Noteapp reads it, solves it, and rewrites it in beautiful handwriting fonts.**
+**Doodle maths with a pen. Google Gemini reads it and solves it; Noteapp rewrites it in beautiful handwriting fonts.**
 
 A native Android tablet notebook (Kotlin, Jetpack Compose) built for stylus work on the Xiaomi Pad 8 with the Focus Pen Pro, and for any Android tablet with an active pen (Samsung S Pen, USI 2.0 pens).
 
 [![Build and test](https://github.com/lunganlungpg/Noteapp/actions/workflows/build-apk.yml/badge.svg)](https://github.com/lunganlungpg/Noteapp/actions/workflows/build-apk.yml)
-[![Download APK](https://img.shields.io/badge/download-APK-1D2B44)](https://github.com/lunganlungpg/Noteapp/releases/tag/v2.1-debug)
+[![Download APK](https://img.shields.io/badge/download-APK-1D2B44)](https://github.com/lunganlungpg/Noteapp/releases/tag/v3.0-debug)
 
 ---
 
@@ -16,9 +16,8 @@ A native Android tablet notebook (Kotlin, Jetpack Compose) built for stylus work
 | ✍️ **Writes like paper** | Pressure and tilt shaped ink, fountain/pencil/highlighter, prediction to hide lag, 144 Hz, palm rejection, hover cursor |
 | 🖊️ **Uses your pen properly** | Eraser end, side button (hold to erase or click for an action), double tap and squeeze on Xiaomi pens, and a **Pen Lab** that learns any button your pen sends |
 | 📳 **Haptics** | Ticks on tool changes and erasing, a click when a shape snaps, confirmation when maths is accepted. Follows the system touch-feedback setting |
-| 🧠 **Reads handwritten maths** | Fractions, powers, subscripts, √ and ⁿ√, ∫ with limits, Σ, lim, matrices, several lines at once |
-| 🎯 **Learns your handwriting** | *Teach my handwriting* screen plus every correction you make; your samples outweigh the built-in shapes |
-| ⚡ **Live maths** | Write `12 × 7 =` and the answer appears in calligraphy; tap it to keep it. Write `a = 3` and later lines use `a` |
+| 🧠 **Reads handwritten maths with Gemini** | Fractions, powers, √, ∫ with limits, Σ, lim, matrices, cursive letters, several lines at once |
+| ⚡ **Live maths** | Write `12 × 7 =` and Gemini's answer appears in calligraphy; tap it to keep it. Values, matrices and equations anywhere on the page are used |
 | 🪄 **Handwriting correction** | Lasso your scribble → *Replace ink with neat version* rewrites it, aligned like LaTeX, in Caveat, Kalam, Dancing Script, Great Vibes and more |
 | ➗ **Plays with the maths** | Solve, simplify, expand, factor, differentiate, integrate, limits, Taylor series, plots, matrices, statistics tests and ANOVA, with worked steps |
 | ✨ **Smart ink** | Scribble over ink to erase it; draw a line, circle, triangle or box and hold still to snap it perfect |
@@ -26,7 +25,7 @@ A native Android tablet notebook (Kotlin, Jetpack Compose) built for stylus work
 
 ## The maths you can do
 
-Write it on the page, lasso it, tap **Read maths**, or type it in the **Math Lab**.
+Write it on the page and end with `=`, or lasso it and tap **Read maths** for full working, follow-up actions and a free-form *Ask Gemini* box. The **Math Lab** keeps a typed, offline calculator.
 
 | Area | Actions |
 |---|---|
@@ -40,24 +39,25 @@ Write it on the page, lasso it, tap **Read maths**, or type it in the **Math Lab
 
 Statistics results are checked against SciPy and statsmodels in the unit tests (for example, one-way ANOVA $F = 16.9006$, $p = 7.39 \times 10^{-5}$).
 
-## How the handwriting recogniser works
+## How it reads and solves: Google Gemini
+
+All reading of handwriting and all solving is done by **Google Gemini** with your own API key. There is no on-device recogniser.
 
 ```mermaid
 flowchart LR
-    A[Pen strokes] --> B[Group strokes into symbols<br/>overlap, crossings, dots]
-    B --> C[Classify each symbol]
-    C --> C1[Shape rules<br/>bars, dots, √, ∫, brackets]
-    C --> C2[$P point-cloud match<br/>built-in templates]
-    C --> C3[Your calibration samples]
-    C --> C4[ML Kit Digital Ink<br/>on-device, optional]
-    C1 & C2 & C3 & C4 --> D[Context fix<br/>sin, cos, log, lim]
-    D --> E[2-D layout<br/>fractions, roots, Σ ∫ limits,<br/>matrices, scripts, lines]
-    E --> F[Presentation tree]
-    F --> G[Typeset in calligraphy]
-    F --> H[Maths engine]
+    A[Pen strokes] --> B[Group into expressions<br/>lines, fractions, limits<br/>pure geometry, on device]
+    B --> C{Ends with = ?}
+    C -- yes --> D[Crop of the line<br/>+ whole page for context]
+    D --> G[Gemini<br/>structured JSON reply]
+    G --> H[Answer typeset in calligraphy<br/>after the =]
+    L[Lasso → Read maths] --> D2[Crop + page + task] --> G2[Gemini] --> S[Working, answer,<br/>graph, tables, next actions]
 ```
 
-Everything runs offline on the tablet. The optional Google handwriting model is a one-time 20 MB download that improves letters and digits.
+* **Context-aware:** Gemini sees the whole page, so `x = 3, y = 4` written anywhere makes a later `x + y =` work, `A = [1 2; 3 4]` makes `|A| =`, `A⁻¹ =`, `adj A =` work, and two equations followed by `x =` solve the system.
+* **Setup:** get a free key at [Google AI Studio](https://aistudio.google.com) → *Get API key*, then paste it in **Settings → Gemini** and press **Test**. The key is encrypted with the Android Keystore and only leaves the tablet in the request header to Google; it is never in the code or the repository.
+* **Model:** `gemini-3.8-flash` by default; *Test* lists every model your key can use.
+* **Limits:** the free tier has per-minute and per-day request limits. Live maths only calls Gemini for lines ending in `=`, one request at a time; if the limit is hit, the `?` says so and a tap retries.
+* **Privacy:** images of the ink you ask about (and the page around it) are sent to Google. On the free tier Google may use them to improve its products.
 
 ## Pen buttons and system settings
 
@@ -81,7 +81,7 @@ Version 1 could not see the pen's system settings, for two reasons that 2.0 fixe
 ```bash
 git clone https://github.com/lunganlungpg/Noteapp
 cd Noteapp
-./gradlew testDebugUnitTest   # maths engine, recogniser and ink geometry tests
+./gradlew testDebugUnitTest   # maths engine, ink grouping and Gemini client tests
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -92,12 +92,12 @@ Every push builds and tests on GitHub Actions; pushes to `main` publish the APK 
 ```
 app/src/main/java/com/lungan/noteapp/
 ├── math/        maths engine (pure Kotlin): parser, simplifier, calculus, solver, matrices, statistics
-├── recog/       handwriting recogniser (pure Kotlin) + ML Kit adapter and calibration store
+├── ai/         Gemini client, prompts and JSON schema, ink grouping, ink → PNG, encrypted key store
 ├── typeset/     TeX-like layout engine + Android painter for handwriting fonts
 ├── ink/         ink model, stroke geometry, shape snapping, the writing canvas view
 ├── pen/         system pen settings, pen keys, haptics, app settings
 ├── data/        Room database (notebooks, notes, pages; v4 adds typeset items)
-└── ui/          Compose screens: library, editor, Math Lab, calibration, settings, Pen Lab
+└── ui/          Compose screens: library, editor, Math Lab, settings (Gemini key and model), Pen Lab
 app/src/test/    JVM unit tests
 third_party/     font licences
 ```
@@ -106,7 +106,7 @@ third_party/     font licences
 |---|---|
 | Language / UI | Kotlin 2.0, Jetpack Compose (Material 3) |
 | Storage | Room (existing notes migrate automatically), DataStore |
-| Handwriting | own recogniser + ML Kit Digital Ink (optional) |
+| Reading and solving | Google Gemini API (your key, structured JSON output) |
 | Min SDK | 26 (Android 8.0); target 34 |
 
 ## Fonts
