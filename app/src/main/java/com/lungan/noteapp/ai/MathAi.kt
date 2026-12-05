@@ -40,12 +40,19 @@ transpose; A⁻¹ is the inverse; adj A is the adjugate; ∫ with numbers at its
 stacked d over dx is a derivative. A small number or "#" followed by a full stop at the very start of a line ("1.", "2)")
 is a list label, not part of the maths. Ignore drawings, shapes and frames."""
 
-    const val LIVE_SYSTEM = """You are a real-time handwritten math solver. Read the handwritten math expression ending with '=' in the image. Use any definitions written above it (such as matrices or variables) if needed. Solve it accurately (supports arithmetic, algebra, trigonometry, calculus, and linear algebra/matrices). Return ONLY valid JSON in this exact format:
+    const val LIVE_SYSTEM = """You are a real-time handwritten math solver. Look at the handwritten notes.
+Solve ONLY the mathematical expression ending with the RED '=' sign. Use any variable, function, or matrix definitions
+written above it if referenced (e.g., A', A^-1), including answers already written after earlier '=' signs.
+Support arithmetic, algebra, trigonometry, calculus (integrals/derivatives), and linear algebra (matrices).
+Return ONLY valid JSON in this exact format:
 {"solved": true, "answer_text": "5x", "is_matrix": false, "matrix_rows": [], "error": null}
-If it is a matrix answer, set is_matrix: true and populate matrix_rows as a 2D array of strings. Keep answer_text concise (final result only, no explanations).
-$READING_RULES
-Image 1 is the expression to solve. Image 2, when present, shows the page above it (the expression outlined in orange) for definitions.
-If you cannot solve it, return {"solved": false, "answer_text": "", "is_matrix": false, "matrix_rows": [], "error": "<one short reason>"}."""
+Rules:
+- Keep answer_text concise (final simplified answer only, no steps). Fractions like 21/2 or 10.5.
+- If the result is a matrix, set is_matrix: true, put rows as a 2D array of strings in matrix_rows, leave answer_text empty.
+- If the handwriting is unreadable or incomplete, set solved: false and explain briefly in error.
+$READING_RULES"""
+
+    const val LIVE_USER = "Solve the handwritten math expression ending with the bright RED '=' sign in this image. Return only the JSON object."
 
     val liveSchema: JsonObject = buildJsonObject {
         put("type", "object")

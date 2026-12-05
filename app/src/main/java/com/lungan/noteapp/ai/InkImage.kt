@@ -40,6 +40,29 @@ object InkImage {
         return png(bmp)
     }
 
+    /**
+     * One picture for live maths: the page down to the equation (or all of it), black ink on white with 24 px
+     * padding, and the target "=" in bright red so Gemini knows exactly which line to solve. [extras] draws more
+     * content (kept answers) in page coordinates before the red "=" goes on top.
+     */
+    fun context(ink: List<Pair<Long, RStroke>>, target: Set<Long>, cutBottom: Float, extraBoxes: List<Box> = emptyList(),
+                maxW: Int = 1280, maxH: Int = 1600, padPx: Int = 24, extras: ((Canvas) -> Unit)? = null): ByteArray {
+        val used = ink.filter { (id, s) -> id in target || (s.isNotEmpty() && s.minOf { it.y } <= cutBottom) }
+        val boxes = used.map { Box.of(it.second) } + extraBoxes.filter { it.top <= cutBottom }
+        val area = if (boxes.isEmpty()) Box(0f, 0f, 100f, 100f) else Box.union(boxes)
+        val scale = min(1f, min((maxW - 2f * padPx) / max(area.width, 1f), (maxH - 2f * padPx) / max(area.height, 1f)))
+        val w = max(96, (area.width * scale + 2 * padPx).toInt()); val h = max(96, (area.height * scale + 2 * padPx).toInt())
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp); c.drawColor(Color.WHITE)
+        val black = paint(max(2f, 3.5f * scale))
+        val red = paint(max(3f, 5f * scale)).apply { color = Color.rgb(0xE5, 0x39, 0x35) }
+        val dx = area.left - padPx / scale; val dy = area.top - padPx / scale
+        for ((id, s) in used) if (id !in target) c.drawPath(path(s, scale, dx, dy), black)
+        extras?.let { draw -> c.save(); c.scale(scale, scale); c.translate(-dx, -dy); draw(c); c.restore() }
+        for ((id, s) in used) if (id in target) c.drawPath(path(s, scale, dx, dy), red)
+        return png(bmp)
+    }
+
     /** The whole page (or the written part of it) with [highlight] outlined in orange, up to 1280 px wide. */
     fun page(strokes: List<RStroke>, highlight: Box?, pageW: Float, pageH: Float): ByteArray {
         val all = if (strokes.isEmpty()) Box(0f, 0f, pageW, pageH) else Box.ofStrokes(strokes)

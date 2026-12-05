@@ -422,37 +422,76 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (!liveReady()) return
         val ids = q.map { it.id }.toSet()
         if (ids in inFlight || locked(page, q, ref)) return
-        val known = answered[ids]
-        if (known != null) {
-            if (ghosts.value.none { (it.tag as? GhostTag)?.ids == ids }) showGhost(page, q, ref, GhostTag(ids, known, size(ref)))
-            return
-        }
+        // an unchanged equation with unchanged context is answered from the fingerprint cache, without a request
         viewModelScope.launch { answer(page, q, ref, accurate = false) }
     }
 
     private fun size(ref: Float) = (ref * 1.15f).coerceIn(28f, 100f)
 
+    /** The two strokes of the "=" that ends [q]. */
+    private fun equalsIds(q: List<InkStroke>): Set<Long> =
+        q.filter { it.box.height < 0.4f * it.box.width }.sortedByDescending { it.box.right }.take(2).map { it.id }.toSet()
+
+    /** Answers by fingerprint: the equation plus everything above it, so editing a definition gives a fresh answer. */
+    private val solvedByPrint = HashMap<String, MNode>()
+
+    private fun fingerprint(page: Int, q: List<InkStroke>, cut: Float): String {
+        val v = view ?: return ""
+        val sb = StringBuilder("EQ:").append(equalsIds(q).sorted()).append('|')
+        for (s in v.pages[page].strokes.filter { it.tool != "highlighter" }.sortedBy { it.id }) {
+            val b = com.lungan.noteapp.ink.InkGeometry.bounds(s)
+            if (b[1] > cut) continue
+            sb.append(s.id).append(':').append((b[0] / 4).toInt()).append(',').append((b[1] / 4).toInt()).append(',')
+                .append((b[2] / 4).toInt()).append(',').append((b[3] / 4).toInt()).append(';')
+        }
+        for (it in v.pages[page].items.filter { it.y - it.size <= cut }.sortedBy { it.id }) sb.append("ITEM:").append(it.source).append('|')
+        val d = java.security.MessageDigest.getInstance("SHA-256").digest(sb.toString().toByteArray())
+        return d.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    /** The single picture Gemini gets: the page down to the equation (all of it when [full]), target "=" in red, kept answers drawn in. */
+    private fun contextImage(page: Int, q: List<InkStroke>, ref: Float, full: Boolean): ByteArray {
+        val v = view!!
+        val box = Box.union(q.map { it.box })
+        val cut = if (full) Float.MAX_VALUE else box.bottom + 0.6f * ref
+        val ink = v.pages[page].strokes.filter { it.tool != "highlighter" && it.points.isNotEmpty() }.map { it.id to toR(listOf(it))[0] }
+        val items = v.pages[page].items.mapNotNull { item -> v.pages[page].mathItems[item.id]?.let { item to it } }
+        val boxes = items.map { (it, laid) -> Box(it.x, it.y - laid.ascent, it.x + laid.width, it.y + laid.descent) }
+        return InkImage.context(ink, equalsIds(q), cut, boxes) { c ->
+            for ((item, laid) in items) if (item.y - laid.ascent <= cut) g.painter.draw(c, laid, item.x, item.y, android.graphics.Color.BLACK, item.font)
+        }
+    }
+
     /**
-     * Sends the cropped equation (and the page above it as context) to Gemini and shows the reply.
-     * [accurate] (the "?" retry) uses the higher-accuracy model and the whole page.
+     * Sends the page picture (target "=" in red) to Gemini and shows the reply. The chosen model is tried first
+     * (25 s); a timeout or a temporary error falls back to the other model (35 s). [accurate] (the "?" retry)
+     * uses gemini-4-hydrogen with the whole page.
      */
     private suspend fun answer(page: Int, q: List<InkStroke>, ref: Float, accurate: Boolean) {
         val v = view ?: return
         val ids = q.map { it.id }.toSet()
+        val box = Box.union(q.map { it.box })
+        val print = fingerprint(page, q, if (accurate) Float.MAX_VALUE else box.bottom + 0.6f * ref)
+        if (!accurate) solvedByPrint[print]?.let { node -> answered[ids] = node; showGhost(page, q, ref, GhostTag(ids, node, size(ref))); return }
         inFlight += ids
         showGhost(page, q, ref, GhostTag(ids, null, size(ref), pending = true))
+        val chosen = settings.value.geminiModel.ifBlank { GeminiClient.DEFAULT_MODEL }
+        val primary = if (accurate) GeminiClient.ACCURATE_MODEL else chosen
+        val fallback = if (primary == GeminiClient.ACCURATE_MODEL) GeminiClient.DEFAULT_MODEL else GeminiClient.ACCURATE_MODEL
         val result = runCatching {
-            val parts = withContext(Dispatchers.Default) {
-                val box = Box.union(q.map { it.box })
-                val pageInk = v.pages[page].strokes.filter { it.tool != "highlighter" }
-                // context: the page above the equation (definitions), or the whole page on a retry
-                val context = if (accurate) pageInk else pageInk.filter { s -> s.points.minOf { it.y } < box.bottom + 0.2f * ref }
-                listOf(Part.Text("Image 1: the expression ending with \"=\"."), Part.Png(InkImage.crop(q.map { it.points }, ref)),
-                    Part.Text(if (accurate) "Image 2: the whole page, the expression outlined in orange." else "Image 2: the page above the expression (outlined in orange), for definitions."),
-                    Part.Png(InkImage.page(toR(context), box, PAGE_W, PAGE_H)))
+            val png = withContext(Dispatchers.Default) { contextImage(page, q, ref, full = accurate) }
+            val parts = listOf(Part.Png(png), Part.Text(MathAi.LIVE_USER))
+            suspend fun call(model: String, timeout: Int) = geminiLock.withLock {
+                withContext(Dispatchers.IO) {
+                    MathAi.live(g.gemini.generate(parts, MathAi.LIVE_SYSTEM, MathAi.liveSchema, temperature = 0.0, modelId = model,
+                        thinking = GeminiClient.thinkingFor(model), timeoutMs = timeout))
+                }
             }
-            val model = if (accurate) GeminiClient.ACCURATE_MODEL else null
-            geminiLock.withLock { withContext(Dispatchers.IO) { MathAi.live(g.gemini.generate(parts, MathAi.LIVE_SYSTEM, MathAi.liveSchema, modelId = model)) } }
+            try { call(primary, 25_000) } catch (e: Exception) {
+                val transient = e is java.net.SocketTimeoutException || (e is GeminiException && (e.rateLimited || e.code >= 500 || e.code == 404))
+                if (!transient) throw e
+                call(fallback, 35_000)
+            }
         }
         inFlight -= ids
         // the ink may have changed while Gemini was thinking
@@ -463,6 +502,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (a.ok) {
                 val node = MathAi.liveNode(a)
                 answered[ids] = node
+                solvedByPrint[print] = node
                 showGhost(page, q, ref, GhostTag(ids, node, size(ref)))
             } else showGhost(page, q, ref, GhostTag(ids, null, size(ref), a.error ?: "Gemini couldn't solve this. Tap ? to retry with the accurate model.", retry = !accurate, triedAccurate = accurate))
         }.onFailure { e ->

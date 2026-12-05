@@ -105,4 +105,19 @@ class GeminiClientTest {
         GeminiClient({ "k" }, { GeminiClient.DEFAULT_MODEL }, http).generate(emptyList(), "s", MathAi.liveSchema)
         assertTrue(http.url.endsWith("/models/gemini-3.5-flash-lite:generateContent"))
     }
+
+    @Test fun thinkingLevelPerModelAndDroppedWhenRejected() {
+        assertEquals("MINIMAL", GeminiClient.thinkingFor("gemini-3.5-flash-lite"))
+        assertEquals("LOW", GeminiClient.thinkingFor("gemini-4-hydrogen"))
+        val bodies = ArrayList<String>()
+        val http = Http { _, _, _, body ->
+            bodies += body!!
+            if (body.contains("thinkingConfig")) 400 to """{"error":{"code":400,"message":"thinking_level MINIMAL is not supported for this model"}}"""
+            else 200 to reply("""{"solved":true,"answer_text":"7"}""")
+        }
+        val r = GeminiClient({ "k" }, { "m" }, http).generate(emptyList(), "s", MathAi.liveSchema, thinking = "MINIMAL")
+        assertEquals("7", MathAi.live(r).answerText)
+        assertTrue(bodies.first().contains("\"thinkingLevel\":\"MINIMAL\""))
+        assertTrue(!bodies.last().contains("thinkingConfig"))
+    }
 }

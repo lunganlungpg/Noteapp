@@ -1,11 +1,11 @@
-# Noteapp 3.2
+# Noteapp 3.3
 
 **Doodle maths with a pen. Google Gemini reads it and solves it; Noteapp rewrites it in beautiful handwriting fonts.**
 
 A native Android tablet notebook (Kotlin, Jetpack Compose) built for stylus work on the Xiaomi Pad 8 with the Focus Pen Pro, and for any Android tablet with an active pen (Samsung S Pen, USI 2.0 pens).
 
 [![Build and test](https://github.com/lunganlungpg/Noteapp/actions/workflows/build-apk.yml/badge.svg)](https://github.com/lunganlungpg/Noteapp/actions/workflows/build-apk.yml)
-[![Download APK](https://img.shields.io/badge/download-APK-1D2B44)](https://github.com/lunganlungpg/Noteapp/releases/tag/v3.2-debug)
+[![Download APK](https://img.shields.io/badge/download-APK-1D2B44)](https://github.com/lunganlungpg/Noteapp/releases/tag/v3.3-debug)
 
 ---
 
@@ -58,6 +58,8 @@ flowchart LR
 * **Setup:** get a free key at [Google AI Studio](https://aistudio.google.com) → *Get API key*, then paste it in **Settings → Gemini** and press **Test**. The key is encrypted with the Android Keystore and only leaves the tablet in the request header to Google; it is never in the code or the repository.
 * **Models:** `gemini-3.5-flash-lite` (default, fastest) or `gemini-4-hydrogen` (higher accuracy for calculus and matrices), switchable from the gear button in any note. Tapping a `?` retries once with `gemini-4-hydrogen` and the whole page.
 * **Trigger:** when the last two strokes form an `=` (both flat, similar width, stacked) and the pen rests for 800 ms, the equation (strokes overlapping the `=` vertically, grown for fractions, integrals and matrices) is cropped onto white with 24 px padding and sent with the page above it as context. The reply follows a fixed JSON contract: `{"solved", "answer_text", "is_matrix", "matrix_rows", "error"}`.
+* **One picture, red "=":** Gemini gets the page down to the equation with the target `=` drawn in red and answers you kept drawn in, so it knows which line to solve and can use earlier results. A fingerprint of the equation and everything above it avoids repeat requests and gives a fresh answer when a definition changes.
+* **Speed and fallback:** Flash-Lite runs with minimal thinking, Hydrogen with low; the chosen model gets 25 s, then a timeout or temporary error falls back to the other model.
 * **Answers:** a pulsing `?` while waiting, then a light-grey preview after the `=`; tap it to keep it in dark ink (that equation is then locked). Erasing any stroke of the equation removes its preview.
 * **Limits:** the free tier has per-minute and per-day request limits. Live maths only calls Gemini for lines ending in `=`, one request at a time; if the limit is hit, the `?` says so and a tap retries.
 * **Privacy:** images of the ink you ask about (and the page around it) are sent to Google. On the free tier Google may use them to improve its products.
