@@ -172,10 +172,11 @@ private fun GeminiSettings(model: String, onModel: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     fun test() = scope.launch {
         busy = true; status = "Checking…"
-        val r = withContext(Dispatchers.IO) { runCatching { app.gemini.listModels() } }
+        val list = withContext(Dispatchers.IO) { runCatching { app.gemini.listModels() }.getOrDefault(emptyList()) }
+        models = list
+        val r = withContext(Dispatchers.IO) { runCatching { app.gemini.selfTest() } }
         busy = false
-        r.onSuccess { list -> models = list; status = if (list.isEmpty()) "Key works, but no Gemini models were listed." else "Connected · ${list.size} models available" }
-            .onFailure { status = it.message ?: "Could not reach Gemini" }
+        status = r.getOrElse { "Not working: " + (it.message ?: "could not reach Gemini") }
     }
     Text("All reading of your handwriting and all solving is done by Google Gemini. Get a free key at aistudio.google.com → Get API key. " +
         "The key is stored encrypted on this tablet only. Images of the ink you ask about are sent to Google.",

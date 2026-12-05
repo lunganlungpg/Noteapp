@@ -24,7 +24,7 @@ sealed class Part {
 
 class GeminiException(message: String, val code: Int = 0) : Exception(message) {
     val rateLimited get() = code == 429
-    val badKey get() = code == 400 && (message ?: "").contains("API key", ignoreCase = true) || code == 401 || code == 403
+    val badKey get() = (code == 400 && (message ?: "").contains("API key", ignoreCase = true)) || code == 401 || code == 403
 }
 
 /** Minimal HTTP so the client can be tested without a network. */
@@ -66,16 +66,53 @@ class GeminiClient(
     private fun key(): String = apiKey()?.trim()?.takeIf { it.isNotEmpty() }
         ?: throw GeminiException("Add your Gemini API key in Settings → Gemini", 401)
 
+    /** How structured output is requested; the API has changed its field names, so the client finds the one that works. */
+    enum class Format { RESPONSE_FORMAT, JSON_SCHEMA, LEGACY_SCHEMA, PROMPT_ONLY }
+
+    /** The first format that worked with this key and model (remembered for later requests). */
+    @Volatile var format: Format? = null
+        private set
+
+    /** Called when the chosen model does not exist and another one was picked automatically. */
+    var onModelReplaced: ((String) -> Unit)? = null
+    @Volatile private var modelOverride: String? = null
+
+    private fun currentModel() = modelOverride?.takeIf { it.isNotBlank() } ?: model().trim()
+
+    /** Clears an automatic model choice (after the user picks one in Settings). */
+    fun useChosenModel() { modelOverride = null }
+
     /** Sends [parts] and returns the model's reply parsed as JSON (when [schema] is given) or as {"text": …}. */
     fun generate(parts: List<Part>, system: String, schema: JsonObject? = null, temperature: Double = 0.1): JsonObject {
-        val body = requestBody(parts, system, schema, temperature)
-        val (code, text) = http.send("POST", "$base/models/${model().trim()}:generateContent",
-            mapOf("x-goog-api-key" to key(), "Content-Type" to "application/json"), body.toString())
-        if (code !in 200..299) throw error(code, text)
-        val reply = replyText(text)
-        if (schema == null) return buildJsonObject { put("text", reply) }
-        return runCatching { json.parseToJsonElement(stripFences(reply)).jsonObject }
-            .getOrElse { throw GeminiException("Gemini sent an answer I could not read") }
+        val formats = if (schema == null) listOf(Format.PROMPT_ONLY) else (listOfNotNull(format) + Format.entries).distinct()
+        var last: GeminiException? = null
+        var swappedModel = false
+        var i = 0
+        while (i < formats.size) {
+            val f = formats[i]
+            val sys = if (schema != null && f == Format.PROMPT_ONLY) system + "\n\nReply with ONE JSON object only, no prose, matching this JSON schema:\n" + schema else system
+            val body = requestBody(parts, sys, if (f == Format.PROMPT_ONLY) null else schema, temperature, f)
+            val (code, text) = http.send("POST", "$base/models/${currentModel()}:generateContent",
+                mapOf("x-goog-api-key" to key(), "Content-Type" to "application/json"), body.toString())
+            if (code in 200..299) {
+                val reply = replyText(text)
+                if (schema == null) return buildJsonObject { put("text", reply) }
+                val obj = extractJson(reply)
+                if (obj != null) { format = f; return obj }
+                last = GeminiException("Gemini sent an answer I could not read"); i++; continue
+            }
+            val err = error(code, text)
+            // a model that doesn't exist (or was retired): switch to the best available one, once
+            if (code == 404 && !swappedModel) {
+                swappedModel = true
+                val better = runCatching { pickModel(listModels()) }.getOrNull()
+                if (better != null && better != currentModel()) { modelOverride = better; onModelReplaced?.invoke(better); continue }
+            }
+            // 400 here usually means this way of asking for JSON isn't accepted: try the next one
+            if (code == 400 && schema != null && !err.badKey && i < formats.size - 1) { last = err; i++; continue }
+            throw err
+        }
+        throw last ?: GeminiException("Gemini gave no usable answer")
     }
 
     /** Models this key can use for generateContent, e.g. "gemini-3.8-flash". */
@@ -91,7 +128,7 @@ class GeminiClient(
         }.sorted()
     }
 
-    fun requestBody(parts: List<Part>, system: String, schema: JsonObject?, temperature: Double): JsonObject = buildJsonObject {
+    fun requestBody(parts: List<Part>, system: String, schema: JsonObject?, temperature: Double, f: Format = Format.RESPONSE_FORMAT): JsonObject = buildJsonObject {
         put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", system) }) }) })
         put("contents", buildJsonArray {
             add(buildJsonObject {
@@ -111,11 +148,52 @@ class GeminiClient(
         })
         put("generationConfig", buildJsonObject {
             put("temperature", temperature)
-            if (schema != null) {
-                put("responseMimeType", "application/json")
-                put("responseSchema", schema)
+            if (schema != null) when (f) {
+                Format.RESPONSE_FORMAT -> put("responseFormat", buildJsonObject {
+                    put("text", buildJsonObject { put("mimeType", "application/json"); put("schema", schema) })
+                })
+                Format.JSON_SCHEMA -> { put("responseMimeType", "application/json"); put("responseJsonSchema", schema) }
+                Format.LEGACY_SCHEMA -> { put("responseMimeType", "application/json"); put("responseSchema", upperTypes(schema)) }
+                Format.PROMPT_ONLY -> {}
             }
         })
+    }
+
+    /** Old-style schemas spell types in capitals (OBJECT, STRING). */
+    private fun upperTypes(e: JsonElement): JsonElement = when (e) {
+        is JsonObject -> JsonObject(e.mapValues { (k, v) -> if (k == "type" && v is JsonPrimitive) JsonPrimitive(v.content.uppercase()) else upperTypes(v) })
+        is JsonArray -> JsonArray(e.map { upperTypes(it) })
+        else -> e
+    }
+
+    /** The JSON object in a reply, even if it came wrapped in prose or code fences. */
+    private fun extractJson(reply: String): JsonObject? {
+        val t = stripFences(reply)
+        runCatching { return json.parseToJsonElement(t).jsonObject }
+        val a = t.indexOf('{'); val b = t.lastIndexOf('}')
+        if (a < 0 || b <= a) return null
+        return runCatching { json.parseToJsonElement(t.substring(a, b + 1)).jsonObject }.getOrNull()
+    }
+
+    /** Best general model in a list: a stable Flash (not Lite), newest version first. */
+    fun pickModel(models: List<String>): String? {
+        fun version(m: String) = Regex("""gemini-(\d+(?:\.\d+)?)""").find(m)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+        fun score(m: String) = (if ("flash" in m) 4 else 0) + (if ("lite" in m) -2 else 0) +
+            (if ("preview" in m || "exp" in m) -1 else 0) + (if ("image" in m || "tts" in m || "audio" in m || "live" in m || "embedding" in m) -10 else 0)
+        return models.filter { score(it) > -5 }.sortedWith(compareByDescending<String> { score(it) }.thenByDescending { version(it) }).firstOrNull()
+    }
+
+    /** A real round trip: checks the model exists and asks a tiny question. Returns a short report or throws. */
+    fun selfTest(): String {
+        val models = runCatching { listModels() }.getOrDefault(emptyList())
+        if (models.isNotEmpty() && currentModel() !in models) pickModel(models)?.let { modelOverride = it; onModelReplaced?.invoke(it) }
+        val schema = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject { put("answer", buildJsonObject { put("type", "string") }) })
+            put("required", buildJsonArray { add(JsonPrimitive("answer")) })
+        }
+        val r = generate(listOf(Part.Text("What is 3 + 4? Put just the number in the answer field.")), "You are a calculator.", schema)
+        return "Connected to ${currentModel()} · test: 3 + 4 = ${r["answer"].str() ?: "?"}"
     }
 
     private fun replyText(body: String): String {
@@ -140,8 +218,9 @@ class GeminiClient(
         val friendly = when (code) {
             429 -> "Gemini rate limit reached. Wait a moment, then tap to retry."
             401, 403 -> "Gemini refused the API key. Check it in Settings → Gemini."
-            404 -> "Model \"${model()}\" not found. Pick another in Settings → Gemini."
+            404 -> "Model \"${currentModel()}\" not found. Pick another in Settings → Gemini."
             in 500..599 -> "Gemini is busy right now. Tap to retry."
+            400 -> "Gemini rejected the request: ${msg ?: "bad request"}"
             else -> msg ?: "Gemini error $code"
         }
         return GeminiException(if (code == 400 && msg != null && msg.contains("API key", true)) "Gemini refused the API key. Check it in Settings → Gemini." else friendly, code)

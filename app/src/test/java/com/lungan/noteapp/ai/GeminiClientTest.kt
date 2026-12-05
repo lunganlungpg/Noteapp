@@ -30,7 +30,7 @@ class GeminiClientTest {
         val body = Json.parseToJsonElement(http.body!!).jsonObject
         val parts = body["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
         assertEquals("AQID", parts[1].jsonObject["inline_data"]!!.jsonObject["data"]!!.jsonPrimitive.content)
-        assertEquals("application/json", body["generationConfig"]!!.jsonObject["responseMimeType"]!!.jsonPrimitive.content)
+        assertEquals("application/json", body["generationConfig"]!!.jsonObject["responseFormat"]!!.jsonObject["text"]!!.jsonObject["mimeType"]!!.jsonPrimitive.content)
         val r = MathAi.parse(out)
         assertEquals("7", r.answer); assertTrue(r.answered)
     }
@@ -50,6 +50,44 @@ class GeminiClientTest {
         assertTrue(err(400, """{"error":{"code":400,"message":"API key not valid. Please pass a valid API key."}}""").message!!.contains("API key"))
         assertTrue(err(404).message!!.contains("not found"))
         try { GeminiClient({ null }, { "m" }, Fake(200, "")).generate(emptyList(), "s"); fail() } catch (e: GeminiException) { assertTrue(e.message!!.contains("Settings")) }
+    }
+
+    /** Answers 400 to every structured-output style except [accepts]; records what was tried. */
+    private class Picky(val accepts: String?, val models: String = "") : Http {
+        val tried = ArrayList<String>(); val urls = ArrayList<String>()
+        override fun send(method: String, url: String, headers: Map<String, String>, body: String?): Pair<Int, String> {
+            if (method == "GET") return 200 to models
+            urls += url
+            val cfg = Json.parseToJsonElement(body!!).jsonObject["generationConfig"]!!.jsonObject
+            val style = listOf("responseFormat", "responseJsonSchema", "responseSchema").firstOrNull { it in cfg } ?: "prompt"
+            tried += style
+            if (url.contains("old-model")) return 404 to """{"error":{"code":404,"message":"models/old-model is not found"}}"""
+            return if (accepts == null || style == accepts) 200 to """{"candidates":[{"content":{"parts":[{"text":"Sure! {\"reading\":\"3+2=\",\"kind\":\"answer\",\"answer\":\"5\"}"}]}}]}"""
+            else 400 to """{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \"$style\""}}"""
+        }
+    }
+
+    @Test fun fallsBackUntilAJsonStyleWorksAndRemembersIt() {
+        for (style in listOf("responseFormat", "responseJsonSchema", "responseSchema", "prompt")) {
+            val http = Picky(style)
+            val c = GeminiClient({ "k" }, { "m" }, http)
+            assertEquals("5", MathAi.parse(c.generate(emptyList(), "s", MathAi.schema)).answer)
+            assertEquals(style, http.tried.last())
+            http.tried.clear()
+            c.generate(emptyList(), "s", MathAi.schema)
+            assertEquals(listOf(style), http.tried) // remembered: no more failed attempts
+        }
+    }
+
+    @Test fun unknownModelIsReplacedAutomatically() {
+        val http = Picky(null, """{"models":[{"name":"models/gemini-9.1-flash-lite","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-9.1-flash","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-8.0-flash","supportedGenerationMethods":["generateContent"]}]}""")
+        var replaced: String? = null
+        val c = GeminiClient({ "k" }, { "old-model" }, http).also { it.onModelReplaced = { m -> replaced = m } }
+        assertEquals("5", MathAi.parse(c.generate(emptyList(), "s", MathAi.schema)).answer)
+        assertEquals("gemini-9.1-flash", replaced)
+        assertTrue(http.urls.last().contains("gemini-9.1-flash:generateContent"))
     }
 
     @Test fun listsOnlyGenerativeGeminiModels() {
