@@ -44,7 +44,7 @@ object MathSymbols {
     /** Function names recognised when letters are written next to each other. Longest first. */
     val FUNCTIONS = listOf(
         "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "sin", "cos", "tan",
-        "sec", "csc", "cot", "log", "ln", "exp", "det", "lim", "max", "min", "abs"
+        "sec", "csc", "cot", "log", "ln", "exp", "det", "adj", "lim", "max", "min", "abs"
     )
 
     val GREEK = mapOf(

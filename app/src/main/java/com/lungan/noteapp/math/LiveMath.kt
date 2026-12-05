@@ -49,6 +49,9 @@ class LiveMath {
         val last = items.last()
         if (last is MNode.Tok && last.text == "=") {
             if (items.size == 1) return Outcome.Nothing
+            // "x =   y =" on one line: several questions
+            val parts = split(items.dropLast(1)) { it is MNode.Tok && it.text == "=" }
+            if (parts.size > 1 && parts.all { it.isNotEmpty() }) return several(parts)
             val lhs = runCatching { Semantics.expr(MNode.Row(items.dropLast(1))) }.getOrElse { return Outcome.Unreadable(it.message ?: "Could not read the left side") }
             return answer(lhs)
         }
@@ -58,6 +61,24 @@ class LiveMath {
             is Statement.System -> st.relations.firstOrNull()?.let { relation(key, it) } ?: Outcome.Nothing
             else -> Outcome.Nothing
         }
+    }
+
+    private fun split(items: List<MNode>, sep: (MNode) -> Boolean): List<List<MNode>> {
+        val out = ArrayList<List<MNode>>(); var cur = ArrayList<MNode>()
+        for (it in items) if (sep(it)) { out.add(cur); cur = ArrayList() } else cur.add(it)
+        out.add(cur)
+        return out
+    }
+
+    private fun several(parts: List<List<MNode>>): Outcome {
+        val nodes = ArrayList<MNode>()
+        for (p in parts) {
+            val e = runCatching { Semantics.expr(MNode.Row(p)) }.getOrElse { return Outcome.Unreadable(it.message ?: "") }
+            val a = answer(e) as? Outcome.Answer ?: return Outcome.Unreadable("Could not work out ${MNode.Row(p).toPlain()}")
+            if (nodes.isNotEmpty()) nodes += MNode.op(",")
+            nodes += MNode.Row(p); nodes += MNode.op("="); nodes += a.node
+        }
+        return Outcome.Answer(MNode.Row(nodes))
     }
 
     private fun relation(key: Set<Long>, r: Statement.Relation): Outcome {

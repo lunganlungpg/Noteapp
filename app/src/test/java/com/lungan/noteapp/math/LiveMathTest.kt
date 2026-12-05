@@ -61,6 +61,25 @@ class LiveMathTest {
         assertTrue(lm.variables.isEmpty())
     }
 
+    @Test fun moreMatrixOperations() {
+        val lm = LiveMath()
+        lm.process(key(), line("A = [[2,3],[4,5]]"))
+        assertEquals("\\begin{bmatrix}16&21\\\\28&37\\end{bmatrix}", tex(lm.process(key(), line("A × A ="))))
+        assertEquals("-2", tex(lm.process(key(), line("|A| ="))))
+        assertEquals("\\begin{bmatrix}5&-3\\\\-4&2\\end{bmatrix}", tex(lm.process(key(), line("adj A ="))))
+        val m3 = Matrix.of(listOf(listOf(1.0, 2.0, 3.0), listOf(0.0, 4.0, 5.0), listOf(1.0, 0.0, 6.0)))
+        assertEquals(m3.inverse().scale(m3.det()), m3.adjugate())
+    }
+
+    @Test fun systemThenAskForValues() {
+        val lm = LiveMath()
+        lm.process(key(), line("2y + 3x = 5"))
+        lm.process(key(), line("4y + 5x = 7"))
+        assertEquals("x=3,y=-2", tex(lm.process(key(), line("x = y ="))).replace(" ", ""))
+        assertEquals("\\frac{3}{5}", tex(lm.process(key(), MNode.Row(listOf(MNode.Frac(MNode.num("3"), MNode.num("5")), MNode.op("="))))))
+        assertEquals("\\frac{3}{4}", tex(lm.process(key(), line("3 ÷ 4 ="))))
+    }
+
     @Test fun calculusOnThePage() {
         val lm = LiveMath()
         assertEquals("2x+1", tex(lm.process(key(), line("d/dx x^2 + x ="))))

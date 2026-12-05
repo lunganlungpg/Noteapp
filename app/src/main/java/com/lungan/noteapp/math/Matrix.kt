@@ -95,6 +95,19 @@ class Matrix(val rows: Int, val cols: Int, init: (Int, Int) -> Double = { _, _ -
         return m.snapped()
     }
 
+    /** Adjugate: transpose of the cofactor matrix (works for singular matrices too). */
+    fun adjugate(): Matrix {
+        requireSquare("adjugate")
+        val n = rows
+        if (n == 1) return Matrix(1, 1) { _, _ -> 1.0 }
+        return Matrix(n, n) { i, j ->
+            // cofactor C(j, i)
+            val minor = Matrix(n - 1, n - 1) { r, c -> a[if (r < j) r else r + 1][if (c < i) c else c + 1] }
+            val sign = if ((i + j) % 2 == 0) 1.0 else -1.0
+            Format.snap(sign * minor.det())
+        }
+    }
+
     fun rank(): Int = rref().a.count { row -> row.any { abs(it) > 1e-9 } }
 
     fun power(p: Int): Matrix {

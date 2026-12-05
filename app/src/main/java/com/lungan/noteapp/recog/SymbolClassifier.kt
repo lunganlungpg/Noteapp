@@ -110,6 +110,11 @@ class SymbolClassifier(personal: List<Sample> = emptyList(), private val externa
             if (size < 0.16f * ref) return "." to 0.95f
             val straight = Geo.straightness(Geo.simplify(s, 0.08f * size))
             if (straight > 0.9f && h < 0.28f * w && w > 0.25f * ref) return "−" to 0.95f
+            // a slash leans well away from upright; a "1" stands nearly straight
+            if (straight > 0.9f && h > 0.8f * ref) {
+                val lean = Math.toDegrees(atan2(abs(s.last().x - s.first().x).toDouble(), abs(s.last().y - s.first().y).toDouble()))
+                if (lean in 15.0..65.0) return "/" to 0.92f
+            }
             if (straight > 0.9f && w < 0.3f * h) return "1" to 0.7f
             radical(s, box)?.let { return "√" to it }
             if (h > 1.8f * w) bracket(s, box)?.let { return it }
@@ -121,6 +126,7 @@ class SymbolClassifier(personal: List<Sample> = emptyList(), private val externa
             }
         }
         if (strokes.size == 2) cross(strokes)?.let { return it }
+        if (strokes.size in 2..3) divide(strokes, ref)?.let { return it }
         if (strokes.size in 2..4 && h > 1.8f * w && h > 1.3f * ref) multiBracket(strokes, box)?.let { return it }
         if (strokes.size == 2) {
             val a = Box.of(strokes[0]); val b = Box.of(strokes[1])
@@ -169,6 +175,16 @@ class SymbolClassifier(personal: List<Sample> = emptyList(), private val externa
         }
         // a diagonal cross is ambiguous (x or ×); the layout decides from its neighbours
         return null
+    }
+
+    /** ÷: a short flat bar with a dot above and/or below it. */
+    private fun divide(strokes: List<RStroke>, ref: Float): Pair<String, Float>? {
+        val boxes = strokes.map { Box.of(it) }
+        val bar = boxes.firstOrNull { it.height < 0.3f * it.width && it.width > 0.3f * ref } ?: return null
+        val dots = boxes.filter { it !== bar }
+        if (dots.isEmpty() || dots.any { max(it.width, it.height) > 0.35f * ref || it.cx < bar.left - 0.1f * ref || it.cx > bar.right + 0.1f * ref }) return null
+        val above = dots.any { it.cy < bar.cy }; val below = dots.any { it.cy > bar.cy }
+        return if (above && below) "÷" to 0.97f else null
     }
 
     /** A bracket drawn as an upright plus separate serifs at its ends. */

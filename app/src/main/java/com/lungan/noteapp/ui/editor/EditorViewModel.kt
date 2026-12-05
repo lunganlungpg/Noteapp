@@ -276,14 +276,26 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (cluster.isEmpty()) return@launch
         val ids = cluster.map { it.id }.toSet()
         val rec = withContext(Dispatchers.Default) { recognizer().recognize(toR(cluster)) }
-        val line = rec.lines.lastOrNull() ?: return@launch
+        if (rec.lines.isEmpty()) return@launch
         val lm = live.getOrPut(page) { LiveMath() }
-        val outcome = withContext(Dispatchers.Default) { lm.process(ids, line) }
+        // every line is its own statement: equations written one under another form a system
+        val keyed = rec.lines.mapIndexed { i, l ->
+            val idx = rec.lineStrokes.getOrNull(i).orEmpty()
+            val k = idx.mapNotNull { cluster.getOrNull(it)?.id }.toSet().ifEmpty { ids }
+            l to k
+        }
+        val outcome = withContext(Dispatchers.Default) {
+            keyed.dropLast(1).forEach { (l, k) -> lm.process(k, l) }
+            lm.process(keyed.last().second, keyed.last().first)
+        }
+        val line = rec.lines.last()
+        val lastIds = keyed.last().second
+        val lastGlyphs = rec.glyphs.filter { g -> g.strokeIndices.any { cluster.getOrNull(it)?.id in lastIds } }
         // a new reading of this ink replaces the old ghost
-        ghosts.value = ghosts.value.filter { g -> g.page != page || (g.tag as? GhostTag)?.ids?.none { it in ids } != false }
+        ghosts.value = ghosts.value.filter { g -> g.page != page || (g.tag as? GhostTag)?.ids?.none { it in lastIds } != false }
         val size = (rec.refHeight * 1.15f).coerceIn(28f, 100f)
         val font = settings.value.mathFont
-        val endGlyph = rec.glyphs.maxByOrNull { it.box.right }
+        val endGlyph = lastGlyphs.ifEmpty { rec.glyphs }.maxByOrNull { it.box.right }
         val x = (endGlyph?.box?.right ?: rec.box.right) + size * 0.35f
         val y = (endGlyph?.box?.cy ?: rec.box.cy) + size * 0.3f
         fun show(node: MNode, color: Int, tag: GhostTag, gx: Float = x, gy: Float = y) {
@@ -291,12 +303,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             ghosts.value = ghosts.value + Ghost(v.newId(), page, gx, gy, laid, color, font, tag)
         }
         when (outcome) {
-            is LiveMath.Outcome.Answer -> show(outcome.node, 0xFFC8553D.toInt(), GhostTag(ids, outcome.node, size))
+            is LiveMath.Outcome.Answer -> show(outcome.node, 0xFFC8553D.toInt(), GhostTag(lastIds, outcome.node, size))
             is LiveMath.Outcome.Solved -> {
                 // the solution sits to the right of the last equation of the system
                 val gx = rec.box.right + size * 1.2f
                 val gy = rec.box.cy + size * 0.3f
-                val allIds = outcome.keys.flatten().toSet() + ids
+                val allIds = outcome.keys.flatten().toSet() + lastIds
                 ghosts.value = ghosts.value.filter { gh -> gh.page != page || (gh.tag as? GhostTag)?.ids?.none { it in allIds } != false }
                 show(outcome.node, 0xFF2E7D5B.toInt(), GhostTag(allIds, outcome.node, size), gx, gy)
             }
@@ -305,7 +317,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val hasEquals = runCatching { Semantics.prepare(line).any { it is MNode.Tok && it.text == "=" } }.getOrDefault(false)
                 if (!hasEquals) return@launch
                 val q = MNode.Tok("?", MNode.Kind.OP)
-                show(q, 0xFF8A8F98.toInt(), GhostTag(ids, null, size, outcome.reason.ifBlank { "Could not read this line" }))
+                show(q, 0xFF8A8F98.toInt(), GhostTag(lastIds, null, size, outcome.reason.ifBlank { "Could not read this line" }))
             }
             else -> {}
         }
@@ -336,7 +348,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             var added = false
             for (s in all) if (s !in chosen && s.tool != "highlighter") {
                 val b = box(s)
-                if (b.intersects(grown) && abs(b.cy - region.cy) < region.height) { chosen.add(s); region = region.union(b); added = true }
+                if (b.intersects(grown) && abs(b.cy - region.cy) < maxOf(region.height, 1.3f * ref)) { chosen.add(s); region = region.union(b); added = true }
             }
             if (!added) return@repeat
         }
