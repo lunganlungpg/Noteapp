@@ -604,7 +604,8 @@ class InkCanvasView(context: Context, private val painter: TypesetPainter) : Vie
             val n = o.size / 2
             if (n >= 3) {
                 // closed outline drawn as quadratic Bézier curves through edge midpoints
-                fun x(i: Int) = o[2 * ((i + n) % n)]; fun y(i: Int) = o[2 * ((i + n) % n) + 1]
+                fun x(i: Int): Float = o[2 * ((i + n) % n)]
+                fun y(i: Int): Float = o[2 * ((i + n) % n) + 1]
                 p.moveTo((x(-1) + x(0)) / 2, (y(-1) + y(0)) / 2)
                 for (i in 0 until n) p.quadTo(x(i), y(i), (x(i) + x(i + 1)) / 2, (y(i) + y(i + 1)) / 2)
                 p.close()
