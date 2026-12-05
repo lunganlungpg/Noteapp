@@ -346,7 +346,18 @@ object Semantics {
                     body = if (slice.isEmpty()) Expr.ONE else Parser(slice).expr()
                     pos = k + 2
                 } else {
-                    body = term(); v = Solver.preferredVariable(body.freeSymbols().toList()) ?: "x"
+                    // "dx" misread (d as a, o, ∂…): treat a trailing pair of letters ending in the variable as the differential
+                    val rest = items.subList(pos, items.size)
+                    val relAt = rest.indexOfFirst { it.isRelation() }.let { if (it < 0) rest.size else it }
+                    val seg = rest.subList(0, relAt)
+                    val tail = seg.takeLast(2)
+                    if (seg.size >= 3 && tail.all { it is MNode.Tok && it.kind == Kind.IDENT } && (tail[1] as MNode.Tok).text in setOf("x", "y", "t", "u", "z", "θ")) {
+                        v = (tail[1] as MNode.Tok).text
+                        body = Parser(seg.dropLast(2)).expr()
+                        pos += relAt
+                    } else {
+                        body = term(); v = Solver.preferredVariable(body.freeSymbols().toList()) ?: "x"
+                    }
                 }
                 Expr.Integral(body, v!!, b.lower?.let { expr(it) }, b.upper?.let { expr(it) })
             }

@@ -187,6 +187,49 @@ class RecognizerTest {
         assertEquals("3x+y=", latex(w))
     }
 
+    private fun Writer.dot(x: Float, y: Float) = line(x, y, x + 3f, y + 2f)
+
+    @Test fun divisionSignAndSlash() {
+        for (seed in 1..6) {
+            val w = Writer(seed)
+            w.put("3", 0f, 0f, 0.7f * H, H)
+            w.line(0.95f * H, 0.5f * H, 1.55f * H, 0.5f * H)          // bar of ÷
+            w.dot(1.22f * H, 0.25f * H); w.dot(1.22f * H, 0.75f * H)  // its dots
+            w.put("4", 1.8f * H, 0f, 0.7f * H, H)
+            w.put("=", 2.8f * H, 0.3f * H, 0.6f * H, 0.4f * H)
+            assertEquals("seed $seed", "3\\div4=", latex(w))
+        }
+        for (seed in 1..6) {
+            val w = Writer(seed)
+            w.put("3", 0f, 0f, 0.7f * H, H)
+            w.line(1.35f * H, -0.05f * H, 0.95f * H, 1.05f * H)       // the slash
+            w.put("5", 1.55f * H, 0f, 0.7f * H, H)
+            w.put("=", 2.5f * H, 0.3f * H, 0.6f * H, 0.4f * H)
+            val l = latex(w)
+            assertTrue("seed $seed: $l " + rec.recognize(w.strokes).glyphs.joinToString { it.strokeIndices.toString() + it.candidates.take(3).joinToString("/") { c -> c.label + "%.2f".format(c.score) } }, l == "3/5=" || l == "\\frac{3}{5}=")
+        }
+    }
+
+    @Test fun determinantBars() {
+        val w = Writer(3)
+        w.line(0f, -0.2f * H, 0f, 1.2f * H)
+        w.put("A", 0.25f * H, 0f, 0.8f * H, H)
+        w.line(1.3f * H, -0.2f * H, 1.3f * H, 1.2f * H)
+        w.put("=", 1.7f * H, 0.3f * H, 0.6f * H, 0.4f * H)
+        assertEquals("|A|=", latex(w))
+    }
+
+    @Test fun eachLineKeepsItsOwnStrokes() {
+        val w = Writer(5)
+        w.put("x", 0f, 0f, 0.7f * H, 0.7f * H); w.put("=", 1f * H, 0.15f * H, 0.6f * H, 0.4f * H); w.put("2", 1.9f * H, -0.3f * H, 0.7f * H, H)
+        val first = w.strokes.size
+        w.put("y", 0f, 1.5f * H, 0.65f * H, H); w.put("=", 1f * H, 1.75f * H, 0.6f * H, 0.4f * H); w.put("3", 1.9f * H, 1.5f * H, 0.7f * H, H)
+        val r = rec.recognize(w.strokes)
+        assertEquals(2, r.lines.size)
+        assertEquals((0 until first).toSet(), r.lineStrokes[0])
+        assertEquals((first until w.strokes.size).toSet(), r.lineStrokes[1])
+    }
+
     @Test fun primeMeansTranspose() {
         val w = Writer(6)
         w.put("A", 0f, 0f, 0.8f * H, H)

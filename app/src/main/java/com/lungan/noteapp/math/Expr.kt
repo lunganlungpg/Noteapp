@@ -112,7 +112,9 @@ object Eval {
         is Expr.Mul -> { var p = 1.0; for (f in e.factors) p *= num(f, env); p }
         is Expr.Pow -> power(num(e.base, env), num(e.exp, env), e.exp)
         is Expr.Call -> when {
-            e.fn == "det" -> matrix(e.args[0], env).det()
+            e.fn == "det" || (e.fn == "abs" && e.args[0].containsMatrix()) -> matrix(e.args[0], env).det()
+            e.fn == "tr" -> matrix(e.args[0], env).trace()
+            e.fn == "rank" -> matrix(e.args[0], env).rank().toDouble()
             e.fn == "transpose" && !e.args[0].containsMatrix() -> num(e.args[0], env)
             else -> call(e.fn, e.args.map { num(it, env) })
         }
@@ -177,9 +179,12 @@ object Eval {
             else throw MathError("Matrix powers must be whole numbers")
         }
         is Expr.Call -> when (e.fn) {
-            "det" -> Matrix.of(listOf(listOf(matrix(e.args[0], env).det())))
+            "det", "abs" -> Matrix.of(listOf(listOf(matrix(e.args[0], env).det())))
             "transpose" -> matrix(e.args[0], env).transpose()
             "inv" -> matrix(e.args[0], env).inverse()
+            "adj" -> matrix(e.args[0], env).adjugate()
+            "tr" -> Matrix.of(listOf(listOf(matrix(e.args[0], env).trace())))
+            "rank" -> Matrix.of(listOf(listOf(matrix(e.args[0], env).rank().toDouble())))
             else -> throw MathError("${e.fn} does not apply to matrices")
         }
         else -> throw MathError("Not a matrix")

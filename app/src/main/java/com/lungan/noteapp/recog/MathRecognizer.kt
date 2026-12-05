@@ -12,7 +12,9 @@ data class Glyph(val strokeIndices: List<Int>, val strokes: List<RStroke>, val b
     fun relabel(l: String) = copy(candidates = listOf(Candidate(l, 1f, "you")) + candidates.filter { it.label != l })
 }
 
-data class Recognition(val lines: List<MNode>, val glyphs: List<Glyph>, val refHeight: Float, val box: Box) {
+data class Recognition(val lines: List<MNode>, val glyphs: List<Glyph>, val refHeight: Float, val box: Box,
+                       /** For each line, the indices of the input strokes it was read from. */
+                       val lineStrokes: List<Set<Int>> = emptyList()) {
     val isEmpty get() = lines.isEmpty()
 }
 
@@ -31,8 +33,11 @@ class MathRecognizer(private val classifier: SymbolClassifier) {
         // corrections the user made earlier keep their label
         glyphs = glyphs.map { g -> forced[g.strokeIndices.toSet()]?.let { g.relabel(it) } ?: g }
         glyphs = contextFix(glyphs, ref)
-        val lines = Layout(ref).parse(glyphs)
-        return Recognition(lines, glyphs, ref, Box.ofStrokes(clean.map { it.value }))
+        val layout = Layout(ref)
+        val lines = layout.parse(glyphs)
+        val bands = layout.lastBands
+        val lineStrokes = bands.map { band -> glyphs.filter { band.contains(it.box.cx, it.box.cy) }.flatMap { it.strokeIndices }.toSet() }
+        return Recognition(lines, glyphs, ref, Box.ofStrokes(clean.map { it.value }), lineStrokes)
     }
 
     /** Re-reads the layout after the user corrected some symbols. */
@@ -57,18 +62,32 @@ class MathRecognizer(private val classifier: SymbolClassifier) {
             for (gi in groups.indices.reversed().take(4)) {
                 val g = groups[gi]
                 val gb = Box.ofStrokes(g.map { it.second })
+                // ÷ written as bar then dots (or dots then bar)
+                val divGroup = g.all { val b = Box.of(it.second); max(b.width, b.height) < 0.3f * ref || (b.height < 0.3f * b.width && b.width < 1.6f * ref) }
+                val bar = g.map { Box.of(it.second) }.firstOrNull { it.height < 0.3f * it.width && it.width > 0.3f * ref }
+                val sIsBar = sb.height < 0.3f * sb.width && sb.width > 0.3f * ref && sb.width < 1.6f * ref
+                if (divGroup && ((bar != null && isDivisionDot(sb, bar, ref)) || (sIsBar && g.all { isDivisionDot(Box.of(it.second), sb, ref) }))) {
+                    g.add(s); merged = true; break
+                }
                 if (!shouldTryMerge(g.map { it.second }, gb, s.second, sb, ref)) continue
                 val together = g.map { it.second } + listOf(s.second)
                 val joint = classifier.classify(together, ref).firstOrNull() ?: continue
                 val alone = classifier.classify(listOf(s.second), ref).firstOrNull()
                 val before = classifier.classify(g.map { it.second }, ref).firstOrNull()
-                val sepScore = ((alone?.score ?: 0f) + (before?.score ?: 0f)) / 2
+                // a straight slash is a generic piece of many letters (y, x, k, 4…): it should not block a merge
+                fun weight(c: Candidate?) = if (c == null) 0f else if (c.label == "/") min(c.score, 0.6f) else c.score
+                val sepScore = (weight(alone) + weight(before)) / 2
                 val geometricTie = Geo.crosses(g.last().second, s.second) || isDotFor(sb, gb, ref) ||
                     Geo.minDistance(g.map { it.second }, listOf(s.second)) < 0.12f * ref
                 // ")(" written back to back is the curvy x, never two brackets
                 val backToBack = before?.label in setOf(")", "]") && alone?.label in setOf("(", "[") && sb.left > gb.left &&
                     Geo.minDistance(g.map { it.second }, listOf(s.second)) < 0.2f * ref && max(gb.height, sb.height) < 1.4f * ref
                 if (backToBack) { g.add(s); merged = true; break }
+                // two crossing or touching straight strokes are x, ×, y, v…, never two slashes
+                if (g.size == 1 && (before?.label == "/" || alone?.label == "/") &&
+                    (Geo.crosses(g.last().second, s.second) || (before?.label == alone?.label && Geo.minDistance(g.map { it.second }, listOf(s.second)) < 0.15f * ref))) {
+                    g.add(s); merged = true; break
+                }
                 if (joint.label in MULTI_STROKE && (joint.score >= 0.8f * sepScore || geometricTie && joint.score >= 0.6f * sepScore)) {
                     g.add(s); merged = true; break
                 }
@@ -80,6 +99,11 @@ class MathRecognizer(private val classifier: SymbolClassifier) {
             Glyph(g.map { it.first }, st, Box.ofStrokes(st), classifier.classify(st, ref))
         }
     }
+
+    /** Dots just above or below a short flat bar make a ÷ sign. */
+    private fun isDivisionDot(dot: Box, g: Box, ref: Float): Boolean =
+        max(dot.width, dot.height) < 0.3f * ref && g.height < 0.3f * g.width && g.width < 1.6f * ref &&
+            dot.cx in (g.left - 0.1f * ref)..(g.right + 0.1f * ref) && abs(dot.cy - g.cy) < 0.75f * ref
 
     private fun isDotFor(dot: Box, g: Box, ref: Float): Boolean =
         max(dot.width, dot.height) < 0.2f * ref && dot.cx in (g.left - 0.25f * ref)..(g.right + 0.25f * ref) && dot.bottom < g.top + 0.2f * ref && g.top - dot.bottom < 0.7f * ref
@@ -150,10 +174,16 @@ class Layout(private val ref: Float) {
         class N(val node: MNode, override val box: Box, val scriptable: Boolean = true, val big: String? = null) : El()
     }
 
+    /** Bounding box of each line returned by the last [parse]. */
+    var lastBands: List<Box> = emptyList()
+        private set
+
     fun parse(glyphs: List<Glyph>): List<MNode> {
         if (glyphs.isEmpty()) return emptyList()
         val els = structure(glyphs.map { El.G(it) })
-        return lines(els).map { baseline(it) }.filter { it.items.isNotEmpty() }
+        val ls = lines(els).filter { it.isNotEmpty() }
+        lastBands = ls.map { l -> Box.union(l.map { it.box }) }
+        return ls.map { baseline(it) }
     }
 
     // ---- structures: fractions, roots, big operators, matrices -------------
@@ -266,6 +296,8 @@ class Layout(private val ref: Float) {
             val c = els.filter { it !== o && isTallClose(it) && it.box.left > o.box.right && it.box.yOverlap(o.box) > 0.6f * min(it.box.height, o.box.height) }
                 .minByOrNull { it.box.left } ?: continue
             val inner = els.filter { it !== o && it !== c && it.box.cx > o.box.right && it.box.cx < c.box.left && it.box.cy > o.box.top && it.box.cy < o.box.bottom }
+                // commas between entries ([2, 3; 4, 5]) only separate; drop them
+                .filter { !(it is El.G && max(it.box.width, it.box.height) < 0.45f * ref && it.label in setOf(",", ".", "1", "/", "(", ")", "l", "|", "'", "−")) }
             if (inner.isEmpty()) continue
             val rows = clusterRows(inner)
             if (rows.size < 2) continue
@@ -348,7 +380,7 @@ class Layout(private val ref: Float) {
     }
 
     private fun baseline(input: List<El>): MNode.Row {
-        val els = input.sortedBy { it.box.left }
+        val els = bars(input).sortedBy { it.box.left }
         val items = ArrayList<MNode>()
         var i = 0
         var base: El? = null
@@ -413,6 +445,24 @@ class Layout(private val ref: Float) {
         El.G(e.g.relabel(digit.label))
     }
 
+    /** Two tall thin uprights around something are absolute-value / determinant bars, not ones. */
+    private fun bars(els: List<El>): List<El> {
+        val tall = els.filter { it is El.G && it.label in setOf("1", "l", "|", "[", "]", "(", ")") && it.box.height > 0.9f * ref && it.box.width < 0.3f * it.box.height }
+            .sortedBy { it.box.left }
+        if (tall.size < 2) return els
+        val pairs = HashSet<El>()
+        var i = 0
+        while (i + 1 < tall.size) {
+            val a = tall[i]; val b = tall[i + 1]
+            val inner = els.filter { it !== a && it !== b && it.box.cx > a.box.right && it.box.cx < b.box.left }
+            val between = inner.isNotEmpty() && min(a.box.height, b.box.height) > 1.1f * inner.maxOf { it.box.height } &&
+                inner.all { it.box.cy > a.box.top && it.box.cy < a.box.bottom }
+            val same = (a as El.G).label in setOf("1", "l", "|") && (b as El.G).label in setOf("1", "l", "|")
+            if (between && same && a.box.yOverlap(b.box) > 0.5f * min(a.box.height, b.box.height)) { pairs += a; pairs += b; i += 2 } else i++
+        }
+        return els.map { if (it in pairs) El.G((it as El.G).g.relabel("|")) else it }
+    }
+
     private fun attach(base: MNode, script: MNode, sup: Boolean): MNode = when (base) {
         is MNode.Big -> if (sup) base.copy(upper = script) else base.copy(lower = script)
         is MNode.Scripts -> if (sup && base.sup == null) base.copy(sup = script) else if (!sup && base.sub == null) base.copy(sub = script) else MNode.Scripts(base, if (sup) null else script, if (sup) script else null)
@@ -428,7 +478,8 @@ class Layout(private val ref: Float) {
         if (x is El.N) return x.big == null && abs(x.box.cy - e.box.cy) < 0.8f * ref
         if (x !is El.G) return false
         val l = x.label
-        return isNumNear(x, e) || (left && l == ")") || (!left && l == "(")
+        val capital = l.length == 1 && l[0].isUpperCase() && abs(x.box.cy - e.box.cy) < 0.8f * ref
+        return isNumNear(x, e) || capital || (left && l == ")") || (!left && l == "(")
     }
 
     private fun toNode(e: El, prev: El?, next: El?, prevNode: MNode?): MNode {
