@@ -284,6 +284,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private val answered = HashMap<Set<Long>, MNode>()
     private val inFlight = HashSet<Set<Long>>()
     private var keyHintShown = false
+    private var lastLiveError: String? = null
 
     /** Forget answers whose ink was erased or changed. */
     private fun pruneGhosts(page: Int) {
@@ -336,6 +337,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val still = v.pages.getOrNull(page)?.strokes?.map { it.id }?.toSet()?.containsAll(ids) == true
         if (!still) { ghosts.value = ghosts.value.filter { (it.tag as? GhostTag)?.ids != ids }; return }
         result.onSuccess { a ->
+            lastLiveError = null
             if (a.answered) {
                 val node = MathAi.node(a.answer!!)
                 answered[ids] = node
@@ -343,7 +345,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             } else showGhost(page, q, ref, GhostTag(ids, null, size(ref), a.note ?: "Gemini read \"${a.reading}\" but couldn't work it out. Tap to open it."))
         }.onFailure { e ->
             val retry = e is GeminiException && (e.rateLimited || e.code >= 500) || e is java.io.IOException
-            showGhost(page, q, ref, GhostTag(ids, null, size(ref), friendly(e), retry = retry))
+            val why = friendly(e)
+            // say why once, so a page full of "?" is never a mystery
+            if (why != lastLiveError) { lastLiveError = why; toast.value = why }
+            showGhost(page, q, ref, GhostTag(ids, null, size(ref), why, retry = retry || e is GeminiException))
         }
     }
 

@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
 /** App-wide services, created once. */
 class NoteApp : Application() {
@@ -32,7 +33,15 @@ class NoteApp : Application() {
         painter = TypesetPainter(this)
         keys = ApiKeyStore(this)
         gemini = GeminiClient(apiKey = { keys.key.value }, model = { geminiModel })
-        scope.launch { settings.settings.collect { geminiModel = it.geminiModel.ifBlank { GeminiClient.DEFAULT_MODEL } } }
+        scope.launch {
+            settings.settings.collect {
+                val m = it.geminiModel.ifBlank { GeminiClient.DEFAULT_MODEL }
+                if (m != geminiModel) gemini.useChosenModel()
+                geminiModel = m
+            }
+        }
+        // a retired or unknown model is replaced automatically; remember the replacement
+        gemini.onModelReplaced = { m -> scope.launch { settings.update({ s -> s.copy(geminiModel = m) }, settings.settings.first()) } }
     }
 
     companion object {

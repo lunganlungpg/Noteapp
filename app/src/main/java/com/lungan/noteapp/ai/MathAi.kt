@@ -76,24 +76,24 @@ Rules:
     const val TRANSCRIBE_SYSTEM = """Transcribe the handwritten text in the image exactly, keeping line breaks.
 Reply with the text only, no quotes or comments. If it is maths, write it in plain readable form (e.g. x^2 + 3x = 7)."""
 
-    private fun str() = buildJsonObject { put("type", "STRING") }
-    private fun strArray() = buildJsonObject { put("type", "ARRAY"); put("items", str()) }
+    private fun str() = buildJsonObject { put("type", "string") }
+    private fun strArray() = buildJsonObject { put("type", "array"); put("items", str()) }
 
     val schema: JsonObject = buildJsonObject {
-        put("type", "OBJECT")
+        put("type", "object")
         put("properties", buildJsonObject {
             put("reading", str())
             put("kind", buildJsonObject {
-                put("type", "STRING")
+                put("type", "string")
                 put("enum", buildJsonArray { listOf("answer", "solution", "definition", "statement", "unreadable").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
             })
             put("title", str())
             put("answer", str())
             put("note", str())
             put("steps", buildJsonObject {
-                put("type", "ARRAY")
+                put("type", "array")
                 put("items", buildJsonObject {
-                    put("type", "OBJECT")
+                    put("type", "object")
                     put("properties", buildJsonObject { put("caption", str()); put("latex", str()) })
                     put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("caption")) })
                 })
@@ -101,7 +101,7 @@ Reply with the text only, no quotes or comments. If it is maths, write it in pla
             put("actions", strArray())
             put("plot", strArray())
             put("plot_variable", str())
-            put("table", buildJsonObject { put("type", "ARRAY"); put("items", strArray()) })
+            put("table", buildJsonObject { put("type", "array"); put("items", strArray()) })
         })
         put("required", buildJsonArray { listOf("reading", "kind").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
     }
