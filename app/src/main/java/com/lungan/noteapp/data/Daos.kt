@@ -37,6 +37,12 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE id = :id")
     suspend fun getById(id: Long): NoteEntity?
 
+    @Query("SELECT * FROM notes ORDER BY updatedAt DESC LIMIT :limit")
+    fun recent(limit: Int): Flow<List<NoteEntity>>
+
+    @Query("SELECT COUNT(*) FROM notes WHERE notebookId = :notebookId")
+    fun countForNotebook(notebookId: Long): Flow<Int>
+
     @Query("SELECT * FROM notes WHERE title LIKE '%' || :q || '%' OR rawText LIKE '%' || :q || '%' ORDER BY updatedAt DESC")
     fun search(q: String): Flow<List<NoteEntity>>
 

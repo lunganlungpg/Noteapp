@@ -9,7 +9,6 @@
 .cxx
 local.properties
 *.apk
-!apk/*.apk
 *.aab
 *.ap_
 *.dex
