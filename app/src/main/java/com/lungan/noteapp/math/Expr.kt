@@ -111,7 +111,11 @@ object Eval {
         is Expr.Add -> { var s = 0.0; for (t in e.terms) s += num(t, env); s }
         is Expr.Mul -> { var p = 1.0; for (f in e.factors) p *= num(f, env); p }
         is Expr.Pow -> power(num(e.base, env), num(e.exp, env), e.exp)
-        is Expr.Call -> if (e.fn == "det") matrix(e.args[0], env).det() else call(e.fn, e.args.map { num(it, env) })
+        is Expr.Call -> when {
+            e.fn == "det" -> matrix(e.args[0], env).det()
+            e.fn == "transpose" && !e.args[0].containsMatrix() -> num(e.args[0], env)
+            else -> call(e.fn, e.args.map { num(it, env) })
+        }
         is Expr.Mat -> throw MathError("A matrix is not a number")
         is Expr.Deriv -> {
             val sym = Calculus.derivative(e.body, e.v, e.order)

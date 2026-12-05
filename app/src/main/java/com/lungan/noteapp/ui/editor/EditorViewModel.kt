@@ -13,6 +13,7 @@ import com.lungan.noteapp.ink.PageItem
 import com.lungan.noteapp.ink.Stroke
 import com.lungan.noteapp.math.Eval
 import com.lungan.noteapp.math.Expr
+import com.lungan.noteapp.math.LiveMath
 import com.lungan.noteapp.math.MNode
 import com.lungan.noteapp.math.MathAction
 import com.lungan.noteapp.math.MathActions
@@ -75,8 +76,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var view: InkCanvasView? = null
     private var saveJob: Job? = null
 
-    /** Values written on the page as "a = 3", used when evaluating later lines (like Apple's Math Notes). */
-    private val variables = HashMap<String, Double>()
 
     fun load(noteId: Long, onLoaded: (List<InkCanvasView.Page>) -> Unit) = viewModelScope.launch {
         val n = g.repo.noteOnce(noteId) ?: return@launch
@@ -122,6 +121,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun onPageChanged(page: Int) {
         val v = view ?: return
         layoutItems(page, v.pages[page].items)
+        pruneGhosts(page)
         scheduleSave()
     }
 
@@ -251,50 +251,78 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         v.replaceStrokes(page, strokes.map { it.id }.toSet(), PageItem(v.newId(), "text", text, "", b.left, b.top + size * 0.85f, size, font = settings.value.textFont))
     }
 
-    // ---- live maths ("=" answers) ---------------------------------------------------------
+    // ---- live maths -------------------------------------------------------------------------
 
     val ghosts = MutableStateFlow<List<Ghost>>(emptyList())
 
+    /** What a ghost on the page stands for. */
+    data class GhostTag(val ids: Set<Long>, val node: MNode?, val size: Float, val unreadable: String? = null)
+
+    private val live = HashMap<Int, LiveMath>()
+
+    /** Forget lines and answers whose ink was erased or changed. */
+    private fun pruneGhosts(page: Int) {
+        val v = view ?: return
+        val alive = v.pages.getOrNull(page)?.strokes?.map { it.id }?.toSet() ?: return
+        live[page]?.forget(alive)
+        ghosts.value = ghosts.value.filter { g -> g.page != page || (g.tag as? GhostTag)?.ids?.let { alive.containsAll(it) } != false }
+    }
+
     fun onInkIdle(page: Int, recent: List<Stroke>) = viewModelScope.launch {
         val v = view ?: return@launch
+        pruneGhosts(page)
         val all = v.pages[page].strokes
         val cluster = withContext(Dispatchers.Default) { lineCluster(all, recent) }
         if (cluster.isEmpty()) return@launch
+        val ids = cluster.map { it.id }.toSet()
         val rec = withContext(Dispatchers.Default) { recognizer().recognize(toR(cluster)) }
         val line = rec.lines.lastOrNull() ?: return@launch
-        val items = Semantics.prepare(line)
-        // remember "a = 3" so later lines can use a
-        runCatching {
-            val st = Semantics.statement(listOf(line))
-            if (st is Statement.Relation && st.isEquation && st.lhs is Expr.Sym && st.rhs.freeSymbols().isEmpty()) {
-                variables[(st.lhs as Expr.Sym).name] = Eval.num(st.rhs)
-            }
-        }
-        val last = items.lastOrNull()
-        if (!(last is MNode.Tok && last.text == "=" && items.size > 1)) { ghosts.value = ghosts.value.filter { it.page != page || it.tag !is Long }; return@launch }
-        val lhs = runCatching { Semantics.expr(MNode.Row(items.dropLast(1))) }.getOrNull() ?: return@launch
-        val answer: MNode = runCatching {
-            val vars = lhs.freeSymbols()
-            if (vars.all { it in variables }) Typeset.number(Eval.num(lhs, variables))
-            else Typeset.node(Simplify.simplify(lhs))
-        }.getOrNull() ?: return@launch
+        val lm = live.getOrPut(page) { LiveMath() }
+        val outcome = withContext(Dispatchers.Default) { lm.process(ids, line) }
+        // a new reading of this ink replaces the old ghost
+        ghosts.value = ghosts.value.filter { g -> g.page != page || (g.tag as? GhostTag)?.ids?.none { it in ids } != false }
         val size = (rec.refHeight * 1.15f).coerceIn(28f, 100f)
-        val laid: Laid = g.painter.layout(answer, size, settings.value.mathFont, "ghost-${answer.toPlain()}")
-        val eqGlyph = rec.glyphs.maxByOrNull { it.box.right }
-        val x = (eqGlyph?.box?.right ?: rec.box.right) + size * 0.35f
-        val y = (eqGlyph?.box?.cy ?: rec.box.cy) + size * 0.3f
-        val ghost = Ghost(v.newId(), page, x, y, laid, 0xFFC8553D.toInt(), settings.value.mathFont, tag = cluster.first().id)
-        ghosts.value = ghosts.value.filter { it.page != page || it.tag != ghost.tag } + ghost
-        pendingAnswers[ghost.id] = answer to size
+        val font = settings.value.mathFont
+        val endGlyph = rec.glyphs.maxByOrNull { it.box.right }
+        val x = (endGlyph?.box?.right ?: rec.box.right) + size * 0.35f
+        val y = (endGlyph?.box?.cy ?: rec.box.cy) + size * 0.3f
+        fun show(node: MNode, color: Int, tag: GhostTag, gx: Float = x, gy: Float = y) {
+            val laid: Laid = g.painter.layout(node, size, font, "ghost-${node.toPlain()}-$color")
+            ghosts.value = ghosts.value + Ghost(v.newId(), page, gx, gy, laid, color, font, tag)
+        }
+        when (outcome) {
+            is LiveMath.Outcome.Answer -> show(outcome.node, 0xFFC8553D.toInt(), GhostTag(ids, outcome.node, size))
+            is LiveMath.Outcome.Solved -> {
+                // the solution sits to the right of the last equation of the system
+                val gx = rec.box.right + size * 1.2f
+                val gy = rec.box.cy + size * 0.3f
+                val allIds = outcome.keys.flatten().toSet() + ids
+                ghosts.value = ghosts.value.filter { gh -> gh.page != page || (gh.tag as? GhostTag)?.ids?.none { it in allIds } != false }
+                show(outcome.node, 0xFF2E7D5B.toInt(), GhostTag(allIds, outcome.node, size), gx, gy)
+            }
+            is LiveMath.Outcome.Unreadable -> {
+                // only hint when the line looks like maths with a question in it, not for ordinary writing
+                val hasEquals = runCatching { Semantics.prepare(line).any { it is MNode.Tok && it.text == "=" } }.getOrDefault(false)
+                if (!hasEquals) return@launch
+                val q = MNode.Tok("?", MNode.Kind.OP)
+                show(q, 0xFF8A8F98.toInt(), GhostTag(ids, null, size, outcome.reason.ifBlank { "Could not read this line" }))
+            }
+            else -> {}
+        }
     }
 
-    private val pendingAnswers = HashMap<Long, Pair<MNode, Float>>()
-
+    /** Tapping an answer keeps it on the page; tapping "?" opens the maths sheet to fix the reading. */
     fun acceptGhost(gh: Ghost) {
         val v = view ?: return
-        val (node, size) = pendingAnswers.remove(gh.id) ?: return
-        v.addItem(gh.page, PageItem(v.newId(), "math", node.toPlain(), node.toLatex(), gh.x, gh.y, size, colorArgb = 0xFF1D2B44, font = gh.font))
+        val tag = gh.tag as? GhostTag ?: return
         ghosts.value = ghosts.value.filter { it.id != gh.id }
+        if (tag.unreadable != null || tag.node == null) {
+            val strokes = v.pages[gh.page].strokes.filter { it.id in tag.ids }
+            if (strokes.isNotEmpty()) openMath(gh.page, strokes)
+            toast.value = tag.unreadable
+            return
+        }
+        v.addItem(gh.page, PageItem(v.newId(), "math", tag.node.toPlain(), tag.node.toLatex(), gh.x, gh.y, tag.size, colorArgb = 0xFF1D2B44, font = gh.font))
     }
 
     /** Strokes on the same line as the recent ones (the expression the user just wrote). */
