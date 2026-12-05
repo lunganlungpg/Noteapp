@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [NotebookEntity::class, NoteEntity::class, PageEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class NoteDatabase : RoomDatabase() {
@@ -27,7 +27,7 @@ abstract class NoteDatabase : RoomDatabase() {
                     NoteDatabase::class.java,
                     "noteapp.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
@@ -39,6 +39,13 @@ abstract class NoteDatabase : RoomDatabase() {
                 db.execSQL(
                     "ALTER TABLE notebooks ADD COLUMN paperStyle TEXT NOT NULL DEFAULT 'RULED'"
                 )
+            }
+        }
+
+        /** v2: typeset items (maths and text in handwriting fonts) on each page. */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pages ADD COLUMN itemsJson TEXT NOT NULL DEFAULT '[]'")
             }
         }
 

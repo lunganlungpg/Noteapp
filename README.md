@@ -1,196 +1,115 @@
-# Noteapp
+# Noteapp 2.0
 
-A native **Android tablet** note-taking app designed for **mathematics** — write
-with a stylus, recognize handwriting (with math-symbol post-processing), render
-equations beautifully, compute results live, and plot functions. Everything
-stored offline.
+**Doodle maths with a pen. Noteapp reads it, solves it, and rewrites it in beautiful handwriting fonts.**
 
-## Features
+A native Android tablet notebook (Kotlin, Jetpack Compose) built for stylus work on the Xiaomi Pad 8 with the Focus Pen Pro, and for any Android tablet with an active pen (Samsung S Pen, USI 2.0 pens).
 
-- **Pressure-sensitive stylus drawing** with **palm rejection** (only
-  `TOOL_TYPE_STYLUS` events are accepted when palm rejection is on).
-  Stroke width varies with `MotionEvent.getPressure()`.
-- **Tilt-aware strokes** — pen tilt (via `AXIS_TILT`) widens the stroke in a
-  calligraphic way; azimuth (`AXIS_ORIENTATION`) is captured for future
-  elliptical stroke rendering.
-- **Side-button eraser** — when the pen barrel button is held
-  (`BUTTON_STYLUS_PRIMARY`) or the pen is flipped to its eraser end
-  (`TOOL_TYPE_ERASER`), strokes under the cursor are erased on the fly.
-- **Hover cursor** — a small ring follows the pen while it hovers above the
-  glass (within the pen's hover range of ~12 mm).
-- **High refresh rate** — the activity requests the highest available display
-  mode (144 Hz on the Xiaomi Pad 8) so ink renders smoothly.
-- **Four paper styles** per notebook: Ruled, Grid, Dotted, Blank. Set when
-  creating a notebook; the editor canvas honours it.
-- **Handwriting recognition** via ML Kit Digital Ink Recognition, piped through
-  `HandwritingPostProcessor` so symbols like `√ × ÷ π ²` and spoken-math phrases
-  like `square root`, `times`, `natural log` are mapped to evaluator-friendly
-  tokens (`sqrt * / pi ^2 ln`).
-- **Math rendering** with KaTeX inside a WebView. Loads KaTeX from bundled
-  assets at `file:///android_asset/katex/` if present (run
-  `tools/setup_assets.sh`); falls back to the jsDelivr CDN otherwise.
-- **Live calculation** using exp4j:
-  `+ - * / ^ %`, `sqrt cbrt sin cos tan cot sec csc log log10 ln exp abs asin acos atan`,
-  constants `pi e tau`, user variables. Auto-formats results as **integer**,
-  **fraction** (close rationals up to denom 1000), **fixed decimal**, or
-  **scientific notation**.
-- **Function plotter** with **pinch-to-zoom** and **one-finger pan**,
-  "nice" grid steps (1/2/5 × 10^k) that adapt to the zoom level.
-- **Notebooks & notes** stored locally via Room (`noteapp.db`, v2).
-- **Export** to PDF / Markdown / LaTeX via Android `PdfDocument` and `FileProvider`.
-- **Handwritten typography** — uses the platform `Cursive` family by default.
-  Run `tools/setup_assets.sh` to fetch Caveat, Kalam, and Patrick Hand TTFs and
-  swap them in by editing `ui/theme/Type.kt`.
-- **Offline by default** — Room + on-device ML Kit model + bundled KaTeX.
+[![Build and test](https://github.com/lunganlungpg/Noteapp/actions/workflows/build-apk.yml/badge.svg)](https://github.com/lunganlungpg/Noteapp/actions/workflows/build-apk.yml)
+[![Download APK](https://img.shields.io/badge/download-APK-1D2B44)](https://github.com/lunganlungpg/Noteapp/releases/tag/v2.0-debug)
 
-## Tested target hardware
+---
 
-Built and tuned for the **Xiaomi Pad 8** + **Xiaomi Focus Pen Pro** but works
-with any Android tablet that ships a USI 2.0 / Wacom-style active stylus.
+## What it does
 
-| Spec | Xiaomi Pad 8 | Noteapp behaviour |
-|------|--------------|-------------------|
-| Display | 11.65" 2880×1800 3:2, 144Hz | `MainActivity.requestHighRefreshRate()` picks the highest refresh rate at the current resolution |
-| DPI | ~360 (≈800dp smallest width) | `values-sw720dp/dimens.xml` enlarges chips, toolbar icons, recognised panel |
-| Pen pressure | up to 8192 levels | `MotionEvent.getPressure()` normalised 0..1 → stroke width 2..14 px |
-| Pen tilt | yes | `AXIS_TILT` (rad) widens stroke by up to +4 px |
-| Pen azimuth | yes | `AXIS_ORIENTATION` (rad) captured per point |
-| Pen barrel button | single | `BUTTON_STYLUS_PRIMARY` → temporary eraser mode |
-| Pen hover | ~12 mm range | `ACTION_HOVER_MOVE` → on-screen ring cursor |
-| Palm rejection | n/a | only `TOOL_TYPE_STYLUS` / `TOOL_TYPE_ERASER` events accepted |
+| | |
+|---|---|
+| ✍️ **Writes like paper** | Pressure and tilt shaped ink, fountain/pencil/highlighter, prediction to hide lag, 144 Hz, palm rejection, hover cursor |
+| 🖊️ **Uses your pen properly** | Eraser end, side button (hold to erase or click for an action), double tap and squeeze on Xiaomi pens, and a **Pen Lab** that learns any button your pen sends |
+| 📳 **Haptics** | Ticks on tool changes and erasing, a click when a shape snaps, confirmation when maths is accepted. Follows the system touch-feedback setting |
+| 🧠 **Reads handwritten maths** | Fractions, powers, subscripts, √ and ⁿ√, ∫ with limits, Σ, lim, matrices, several lines at once |
+| 🎯 **Learns your handwriting** | *Teach my handwriting* screen plus every correction you make; your samples outweigh the built-in shapes |
+| ⚡ **Live maths** | Write `12 × 7 =` and the answer appears in calligraphy; tap it to keep it. Write `a = 3` and later lines use `a` |
+| 🪄 **Handwriting correction** | Lasso your scribble → *Replace ink with neat version* rewrites it, aligned like LaTeX, in Caveat, Kalam, Dancing Script, Great Vibes and more |
+| ➗ **Plays with the maths** | Solve, simplify, expand, factor, differentiate, integrate, limits, Taylor series, plots, matrices, statistics tests and ANOVA, with worked steps |
+| ✨ **Smart ink** | Scribble over ink to erase it; draw a line, circle, triangle or box and hold still to snap it perfect |
+| 📄 **Notebooks** | Covers, grid/ruled/dotted/blank paper, continuous pages, pinch zoom, search, PDF export |
 
-The Focus Pen Pro's Bluetooth pairing is handled by HyperOS / Android at the
-system level — the app does not need to manage it. The pen works in standard
-MotionEvent mode even without pairing (just with slightly higher latency).
+## The maths you can do
 
-### Other supported pens
+Write it on the page, lasso it, tap **Read maths**, or type it in the **Math Lab**.
 
-- **Samsung S Pen** (Galaxy Tab S series) — same MotionEvent API.
-- ** Lenovo Precision Pen 3 / 2** — USI 2.0.
-- **USI 2.0 certified pens** (HP, Dell, ASUS tablet pens).
-- **Apple Pencil** — not supported (different platform).
+| Area | Actions |
+|---|---|
+| Arithmetic | exact fractions, surds ($\sqrt{8} = 2\sqrt{2}$), multiples of $\pi$, decimals |
+| Algebra | simplify, expand, factor, evaluate at values, solve for any variable |
+| Equations | linear; quadratic with discriminant and exact roots $\frac{-b \pm \sqrt{b^2-4ac}}{2a}$; cubic and higher (rational roots + Durand–Kerner); any $f(x)=0$ numerically; inequalities as intervals; linear systems via RREF |
+| Calculus | $\frac{d}{dx}$ (any order), antiderivatives (table, substitution $ax+b$, by parts, $\arctan$/$\arcsin$ forms), definite integrals (Gauss–Kronrod, infinite limits), limits, $\sum$ and $\prod$ (including convergent infinite series), Taylor series |
+| Matrices | $\det$, $A^{-1}$, $A^T$, rank, RREF, trace, $A^n$, characteristic polynomial, eigenvalues and eigenvectors, $A \pm B$, $AB$, solve $Ax = b$ |
+| Statistics | descriptive statistics and 95% CI; one-sample, Welch, pooled and paired $t$-tests; $z$-test; one-way and two-way ANOVA (with or without replication); $\chi^2$ goodness of fit and independence; linear regression with $R^2$ |
+| Graphs | plot functions and both sides of equations; pan, pinch and tap to read values |
 
-## Tech stack
+Statistics results are checked against SciPy and statsmodels in the unit tests (for example, one-way ANOVA $F = 16.9006$, $p = 7.39 \times 10^{-5}$).
 
-| Concern        | Choice                                                  |
-|----------------|---------------------------------------------------------|
-| Language       | Kotlin 2.0.20                                            |
-| UI             | Jetpack Compose (Material3, BOM 2024.09.03)             |
-| Build          | Android Gradle Plugin 8.5.2 / Gradle 8.9                |
-| Min SDK        | 26 (Android 8.0); tilt + side-button require API 21+    |
-| Storage        | Room 2.6.1 (DB v2, with migration from v1)              |
-| Handwriting    | ML Kit Digital Ink Recognition 18.1.0                   |
-| Math eval      | exp4j 0.4.8                                             |
-| Math rendering | KaTeX 0.16.11 (WebView; bundled or CDN)                 |
+## How the handwriting recogniser works
 
-## Prebuilt APK
-
-A full signed debug APK (including bundled offline KaTeX `0.16.11` and Caveat, Kalam, and Patrick Hand fonts) is committed at [`apk/Noteapp-v1.0-debug.apk`](apk/Noteapp-v1.0-debug.apk) and can be sideloaded directly onto Android 8.0+ tablets.
-
-## Build & run
-
-1. Clone:
-   ```bash
-   git clone https://github.com/lunganlungpg/Noteapp.git
-   cd Noteapp
-   ```
-2. (Optional but recommended) Fetch offline KaTeX + handwritten fonts:
-   ```bash
-   bash tools/setup_assets.sh
-   ```
-3. Open in **Android Studio Koala / Ladybug or newer**.
-4. Let Gradle sync — it will download the Compose BOM, ML Kit, exp4j, etc.
-5. Plug in your Xiaomi Pad 8 (enable USB debugging in Developer Options) or
-   start a tablet emulator with stylus support.
-6. Click **Run ▶**.
-
-### First-launch steps on the Pad 8
-
-1. Make sure the Focus Pen Pro is paired via Bluetooth in HyperOS Settings
-   → Bluetooth (this enables the low-latency mode).
-2. Disable "Palm touch" under HyperOS → Pen settings if you want stricter palm
-   rejection, or leave it enabled if you'd rather use your finger too.
-3. Launch Noteapp and start writing — ML Kit will download the English
-   handwriting model on first stroke.
-
-## Project structure
-
-```
-app/
-└── src/main/
-    ├── AndroidManifest.xml           # tablet + stylus features, resizeable
-    ├── assets/katex/                  # populated by tools/setup_assets.sh
-    ├── res/
-    │   ├── drawable/                  # adaptive icon
-    │   ├── font/                      # handwritten TTFs (populated by setup script)
-    │   ├── mipmap-anydpi-v26/
-    │   ├── values/                    # default dimensions + colors + themes
-    │   ├── values-sw720dp/dimens.xml  # tablet-specific sizes
-    │   └── xml/                       # backup, file_paths
-    └── java/com/lungan/noteapp/
-        ├── MainActivity.kt            # requests high refresh rate
-        ├── NoteApp.kt
-        ├── core/
-        │   ├── Stroke.kt              # Point/Stroke with pressure + tilt + orientation
-        │   ├── StylusCanvas.kt        # Compose-only canvas (legacy)
-        │   ├── StylusPressureView.kt  # AndroidView + MotionEvent + tilt + eraser + hover
-        │   ├── HandwritingRecognizer.kt
-        │   ├── HandwritingPostProcessor.kt
-        │   ├── MathRenderer.kt
-        │   ├── ExpressionEvaluator.kt
-        │   ├── GraphPlotter.kt        # pan/zoom plotter
-        │   └── Exporter.kt
-        ├── data/                      # Room entities, DAOs, migration
-        └── ui/
-            ├── theme/
-            ├── state/
-            ├── navigation/AppNavigation.kt
-            └── screens/
-                ├── NotebookListScreen.kt
-                ├── NotesListScreen.kt
-                ├── NoteEditorScreen.kt
-                └── GraphScreen.kt
-
-tools/setup_assets.sh
+```mermaid
+flowchart LR
+    A[Pen strokes] --> B[Group strokes into symbols<br/>overlap, crossings, dots]
+    B --> C[Classify each symbol]
+    C --> C1[Shape rules<br/>bars, dots, √, ∫, brackets]
+    C --> C2[$P point-cloud match<br/>built-in templates]
+    C --> C3[Your calibration samples]
+    C --> C4[ML Kit Digital Ink<br/>on-device, optional]
+    C1 & C2 & C3 & C4 --> D[Context fix<br/>sin, cos, log, lim]
+    D --> E[2-D layout<br/>fractions, roots, Σ ∫ limits,<br/>matrices, scripts, lines]
+    E --> F[Presentation tree]
+    F --> G[Typeset in calligraphy]
+    F --> H[Maths engine]
 ```
 
-## Usage
+Everything runs offline on the tablet. The optional Google handwriting model is a one-time 20 MB download that improves letters and digits.
 
-1. **Create a notebook** from the home screen — pick a name and a paper style
-   (Ruled / Grid / Dotted / Blank).
-2. **Open the notebook → New note**.
-3. In the editor:
-   - **Write** on the paper surface with your stylus. Stroke width responds
-     to pen pressure; tilt widens the stroke further; resting your palm on the
-     screen is ignored while the pen is in contact.
-   - **Hold the pen side button** (or flip the pen if it has an eraser end) to
-     switch to eraser mode — a red ring follows the pen and strokes under it
-     are removed.
-   - When you lift the pen, strokes go to ML Kit → post-processed → recognized
-     text appears in the **Recognized** panel below, rendered with KaTeX.
-   - If the recognized text contains a math expression, the **result** appears
-     below it in orange. The format auto-switches between integer, fraction,
-     decimal, and scientific.
-   - Tap **Plot** (functions icon) to graph `y = f(x)` — pinch to zoom, drag to
-     pan.
-   - Tap **Save** to persist; tap **Share** to export as PDF.
+## Pen buttons and system settings
 
-## What's still TODO
+Version 1 could not see the pen's system settings, for two reasons that 2.0 fixes:
 
-- [ ] **Operation chip insertion** — currently chips are visual only. Wire
-      them to insert their LaTeX snippet at the cursor in an editable math text
-      field (or insert into the recognized text buffer).
-- [ ] **Calligraphic elliptical strokes** — currently tilt only widens the
-      stroke. Render an ellipse oriented by `AXIS_ORIENTATION` and sized by
-      `AXIS_TILT` for true brush behaviour (skeleton code in
-      `StylusPressureView.orientToVector`).
-- [ ] **Predicted motion events (Android 14+)** — use
-      `MotionEvent.FLAG_PREDICTED` for ink that arrives before the actual
-      sample, reducing perceived latency at 144Hz.
-- [ ] **Multi-page notes** — currently each note is a single canvas.
-- [ ] **PNG export** — rasterise the canvas.
-- [ ] **Cloud sync** — Google Drive / GitHub Gist export.
+1. **Pen key events only reached the canvas when it had focus.** 2.0 catches them in `MainActivity.dispatchKeyEvent`, so double tap, squeeze and buttons work everywhere in the editor.
+2. **Android 12+ blocks apps from reading Xiaomi's private settings** (`stylus_double_click_status`, `stylus_pinch_status`) for apps targeting API 31+. The old code swallowed the error silently. 2.0 detects the block, says so in Settings, and uses your own choices instead. **Pen Lab** shows every key code and button the pen sends and lets you map it to an action.
 
-## License
+| Pen input | Default action (change in Settings) |
+|---|---|
+| Eraser end | erase |
+| Side button held | erase while held |
+| Double tap (Focus Pen) | system choice if readable, else switch pen / eraser |
+| Squeeze (Focus Pen) | system choice if readable, else lasso |
+| Two-finger tap / three-finger tap | undo / redo |
+| Scribble over ink | erase it |
+| Draw a shape and hold | snap it |
 
-Released into the public domain under CC0.
+## Build and run
+
+```bash
+git clone https://github.com/lunganlungpg/Noteapp
+cd Noteapp
+./gradlew testDebugUnitTest   # maths engine, recogniser and ink geometry tests
+./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
+```
+
+Every push builds and tests on GitHub Actions; pushes to `main` publish the APK under [Releases](https://github.com/lunganlungpg/Noteapp/releases).
+
+## Project layout
+
+```
+app/src/main/java/com/lungan/noteapp/
+├── math/        maths engine (pure Kotlin): parser, simplifier, calculus, solver, matrices, statistics
+├── recog/       handwriting recogniser (pure Kotlin) + ML Kit adapter and calibration store
+├── typeset/     TeX-like layout engine + Android painter for handwriting fonts
+├── ink/         ink model, stroke geometry, shape snapping, the writing canvas view
+├── pen/         system pen settings, pen keys, haptics, app settings
+├── data/        Room database (notebooks, notes, pages; v4 adds typeset items)
+└── ui/          Compose screens: library, editor, Math Lab, calibration, settings, Pen Lab
+app/src/test/    JVM unit tests
+third_party/     font licences
+```
+
+| Concern | Choice |
+|---|---|
+| Language / UI | Kotlin 2.0, Jetpack Compose (Material 3) |
+| Storage | Room (existing notes migrate automatically), DataStore |
+| Handwriting | own recogniser + ML Kit Digital Ink (optional) |
+| Min SDK | 26 (Android 8.0); target 34 |
+
+## Fonts
+
+Caveat, Kalam, Patrick Hand, Dancing Script, Great Vibes, Allura, Parisienne, Alex Brush and Pinyon Script, all under the SIL Open Font License 1.1 (see `third_party/fonts/` and [Google Fonts](https://fonts.google.com)).
+
