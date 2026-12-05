@@ -38,8 +38,8 @@ object UrlHttp : Http {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = method
         c.connectTimeout = 15_000
-        c.readTimeout = 60_000
-        headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+        c.readTimeout = headers[GeminiClient.TIMEOUT_HEADER]?.toIntOrNull() ?: 60_000
+        headers.forEach { (k, v) -> if (k != GeminiClient.TIMEOUT_HEADER) c.setRequestProperty(k, v) }
         if (body != null) {
             c.doOutput = true
             c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -83,7 +83,13 @@ class GeminiClient(
     fun useChosenModel() { modelOverride = null }
 
     /** Sends [parts] and returns the model's reply parsed as JSON (when [schema] is given) or as {"text": …}. */
-    fun generate(parts: List<Part>, system: String, schema: JsonObject? = null, temperature: Double = 0.1, modelId: String? = null): JsonObject {
+    /**
+     * [thinking] sets generationConfig.thinkingConfig.thinkingLevel ("MINIMAL", "LOW", …); dropped automatically if the
+     * model rejects it. [timeoutMs] limits the wait for this request.
+     */
+    fun generate(parts: List<Part>, system: String, schema: JsonObject? = null, temperature: Double = 0.1, modelId: String? = null,
+                 thinking: String? = null, timeoutMs: Int = 60_000): JsonObject {
+        var think = thinking
         val formats = if (schema == null) listOf(Format.PROMPT_ONLY) else (listOfNotNull(format) + Format.entries).distinct()
         var last: GeminiException? = null
         var swappedModel = false
@@ -91,10 +97,10 @@ class GeminiClient(
         while (i < formats.size) {
             val f = formats[i]
             val sys = if (schema != null && f == Format.PROMPT_ONLY) system + "\n\nReply with ONE JSON object only, no prose, matching this JSON schema:\n" + schema else system
-            val body = requestBody(parts, sys, if (f == Format.PROMPT_ONLY) null else schema, temperature, f)
+            val body = requestBody(parts, sys, if (f == Format.PROMPT_ONLY) null else schema, temperature, f, think)
             val target = modelId?.takeIf { it.isNotBlank() } ?: currentModel()
             val (code, text) = http.send("POST", "$base/models/$target:generateContent",
-                mapOf("x-goog-api-key" to key(), "Content-Type" to "application/json"), body.toString())
+                mapOf("x-goog-api-key" to key(), "Content-Type" to "application/json", TIMEOUT_HEADER to timeoutMs.toString()), body.toString())
             if (code in 200..299) {
                 val reply = replyText(text)
                 if (schema == null) return buildJsonObject { put("text", reply) }
@@ -110,6 +116,8 @@ class GeminiClient(
                 val better = runCatching { pickModel(listModels()) }.getOrNull()
                 if (better != null && better != currentModel()) { modelOverride = better; onModelReplaced?.invoke(better); continue }
             }
+            // a model that refuses the thinking setting: ask again without it
+            if (code == 400 && think != null && (err.message ?: "").contains("think", ignoreCase = true)) { think = null; continue }
             // 400 here usually means this way of asking for JSON isn't accepted: try the next one
             if (code == 400 && schema != null && !err.badKey && i < formats.size - 1) { last = err; i++; continue }
             throw err
@@ -130,7 +138,7 @@ class GeminiClient(
         }.sorted()
     }
 
-    fun requestBody(parts: List<Part>, system: String, schema: JsonObject?, temperature: Double, f: Format = Format.RESPONSE_FORMAT): JsonObject = buildJsonObject {
+    fun requestBody(parts: List<Part>, system: String, schema: JsonObject?, temperature: Double, f: Format = Format.RESPONSE_FORMAT, thinking: String? = null): JsonObject = buildJsonObject {
         put("systemInstruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", system) }) }) })
         put("contents", buildJsonArray {
             add(buildJsonObject {
@@ -150,6 +158,7 @@ class GeminiClient(
         })
         put("generationConfig", buildJsonObject {
             put("temperature", temperature)
+            if (thinking != null) put("thinkingConfig", buildJsonObject { put("thinkingLevel", thinking) })
             if (schema != null) when (f) {
                 Format.RESPONSE_FORMAT -> put("responseFormat", buildJsonObject {
                     put("text", buildJsonObject { put("mimeType", "application/json"); put("schema", schema) })
@@ -233,6 +242,12 @@ class GeminiClient(
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         /** Higher accuracy for calculus and matrices; used for retries. */
         const val ACCURATE_MODEL = "gemini-4-hydrogen"
+
+        /** Internal: carries the per-request timeout to [UrlHttp]; never sent. */
+        const val TIMEOUT_HEADER = "x-noteapp-timeout-ms"
+
+        /** Flash-Lite answers fastest with minimal thinking; Hydrogen rejects MINIMAL and needs LOW or more. */
+        fun thinkingFor(model: String): String = if ("hydrogen" in model || "carbon" in model || "argon" in model || "pro" in model) "LOW" else "MINIMAL"
 
         fun stripFences(s: String): String {
             val t = s.trim()

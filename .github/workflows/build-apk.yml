@@ -51,10 +51,10 @@ jobs:
       - name: Publish release (main only)
         if: github.ref == 'refs/heads/main'
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk Noteapp-v3.2-debug.apk
-          gh release delete v3.2-debug --yes --cleanup-tag 2>/dev/null || true
-          gh release create v3.2-debug Noteapp-v3.2-debug.apk \
-            --title "Noteapp 3.2 (debug build)" \
+          cp app/build/outputs/apk/debug/app-debug.apk Noteapp-v3.3-debug.apk
+          gh release delete v3.3-debug --yes --cleanup-tag 2>/dev/null || true
+          gh release create v3.3-debug Noteapp-v3.3-debug.apk \
+            --title "Noteapp 3.3 (debug build)" \
             --notes "Built from ${GITHUB_SHA::7}. Install on an Android tablet (allow installs from this source)."
         env:
           GH_TOKEN: ${{ github.token }}
