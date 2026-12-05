@@ -32,3 +32,6 @@ build/
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 /.idea/deploymentTargetDropDown.xml
+
+# fixed debug signing key (debug builds only, not secret)
+!app/debug.keystore

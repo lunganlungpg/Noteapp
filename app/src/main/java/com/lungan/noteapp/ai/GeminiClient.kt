@@ -83,7 +83,7 @@ class GeminiClient(
     fun useChosenModel() { modelOverride = null }
 
     /** Sends [parts] and returns the model's reply parsed as JSON (when [schema] is given) or as {"text": …}. */
-    fun generate(parts: List<Part>, system: String, schema: JsonObject? = null, temperature: Double = 0.1): JsonObject {
+    fun generate(parts: List<Part>, system: String, schema: JsonObject? = null, temperature: Double = 0.1, modelId: String? = null): JsonObject {
         val formats = if (schema == null) listOf(Format.PROMPT_ONLY) else (listOfNotNull(format) + Format.entries).distinct()
         var last: GeminiException? = null
         var swappedModel = false
@@ -92,7 +92,8 @@ class GeminiClient(
             val f = formats[i]
             val sys = if (schema != null && f == Format.PROMPT_ONLY) system + "\n\nReply with ONE JSON object only, no prose, matching this JSON schema:\n" + schema else system
             val body = requestBody(parts, sys, if (f == Format.PROMPT_ONLY) null else schema, temperature, f)
-            val (code, text) = http.send("POST", "$base/models/${currentModel()}:generateContent",
+            val target = modelId?.takeIf { it.isNotBlank() } ?: currentModel()
+            val (code, text) = http.send("POST", "$base/models/$target:generateContent",
                 mapOf("x-goog-api-key" to key(), "Content-Type" to "application/json"), body.toString())
             if (code in 200..299) {
                 val reply = replyText(text)
@@ -103,6 +104,7 @@ class GeminiClient(
             }
             val err = error(code, text)
             // a model that doesn't exist (or was retired): switch to the best available one, once
+            if (code == 404 && modelId != null) throw GeminiException("Model \"$modelId\" isn't available for this key. Choose another in Settings → Gemini.", 404)
             if (code == 404 && !swappedModel) {
                 swappedModel = true
                 val better = runCatching { pickModel(listModels()) }.getOrNull()
@@ -227,7 +229,10 @@ class GeminiClient(
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.8-flash"
+        /** Fastest; the default for live maths. */
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        /** Higher accuracy for calculus and matrices; used for retries. */
+        const val ACCURATE_MODEL = "gemini-4-hydrogen"
 
         fun stripFences(s: String): String {
             val t = s.trim()

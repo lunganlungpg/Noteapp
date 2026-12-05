@@ -97,4 +97,12 @@ class GeminiClientTest {
             {"name":"models/gemini-3.1-pro-preview","supportedGenerationMethods":["generateContent"]}]}""")
         assertEquals(listOf("gemini-3.1-pro-preview", "gemini-3.8-flash"), GeminiClient({ "k" }, { "m" }, http).listModels())
     }
+
+    @Test fun retryCanAskForTheAccurateModel() {
+        val http = Fake(200, reply("""{"solved":true,"answer_text":"7"}"""))
+        GeminiClient({ "k" }, { GeminiClient.DEFAULT_MODEL }, http).generate(emptyList(), "s", MathAi.liveSchema, modelId = GeminiClient.ACCURATE_MODEL)
+        assertTrue(http.url.endsWith("/models/gemini-4-hydrogen:generateContent"))
+        GeminiClient({ "k" }, { GeminiClient.DEFAULT_MODEL }, http).generate(emptyList(), "s", MathAi.liveSchema)
+        assertTrue(http.url.endsWith("/models/gemini-3.5-flash-lite:generateContent"))
+    }
 }

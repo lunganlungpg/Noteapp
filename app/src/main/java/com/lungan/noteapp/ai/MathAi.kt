@@ -40,20 +40,42 @@ transpose; A⁻¹ is the inverse; adj A is the adjugate; ∫ with numbers at its
 stacked d over dx is a derivative. A small number or "#" followed by a full stop at the very start of a line ("1.", "2)")
 is a list label, not part of the maths. Ignore drawings, shapes and frames."""
 
-    const val LIVE_SYSTEM = """You are the maths engine of a handwriting note-taking app.
-You get two images: (1) a crop of ONE handwritten line the user just finished, usually ending with "=";
-(2) the whole page, with that line outlined in orange, for context.
-Read the cropped line exactly as written, then compute the value that belongs after its final "=".
-Use what is written elsewhere on the page when the line refers to it: values like "x = 3, y = 4", matrices like
-"A = [1 2; 3 4]", and systems of equations (e.g. two equations in x and y, then "x =" asks for x).
+    const val LIVE_SYSTEM = """You are a real-time handwritten math solver. Read the handwritten math expression ending with '=' in the image. Use any definitions written above it (such as matrices or variables) if needed. Solve it accurately (supports arithmetic, algebra, trigonometry, calculus, and linear algebra/matrices). Return ONLY valid JSON in this exact format:
+{"solved": true, "answer_text": "5x", "is_matrix": false, "matrix_rows": [], "error": null}
+If it is a matrix answer, set is_matrix: true and populate matrix_rows as a 2D array of strings. Keep answer_text concise (final result only, no explanations).
 $READING_RULES
-Answer rules:
-- Exact where natural (fractions, surds, π, e); otherwise decimals to 6 significant figures, no trailing zeros.
-- Simplify symbolic results (sin θ / cos θ = tan θ). Indefinite integrals end with + C.
-- Matrices as \begin{bmatrix}…\end{bmatrix}. Several requested values: "x = 3, y = -2".
-- Division by zero: answer "\text{undefined}". Anything else impossible: kind "unreadable" with a one-sentence note.
-- "answer" must not repeat the left side or the "=" sign.
-- "reading" and "answer" are LaTeX without $ signs. Steps: at most 4, very short."""
+Image 1 is the expression to solve. Image 2, when present, shows the page above it (the expression outlined in orange) for definitions.
+If you cannot solve it, return {"solved": false, "answer_text": "", "is_matrix": false, "matrix_rows": [], "error": "<one short reason>"}."""
+
+    val liveSchema: JsonObject = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("solved", buildJsonObject { put("type", "boolean") })
+            put("answer_text", buildJsonObject { put("type", "string") })
+            put("is_matrix", buildJsonObject { put("type", "boolean") })
+            put("matrix_rows", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }) }) })
+            put("error", buildJsonObject { put("type", "string") })
+        })
+        put("required", buildJsonArray { listOf("solved", "answer_text").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+    }
+
+    /** A live answer in the app's exact JSON contract. */
+    data class LiveAnswer(val solved: Boolean, val answerText: String, val isMatrix: Boolean, val rows: List<List<String>>, val error: String?) {
+        val ok get() = solved && (answerText.isNotBlank() || (isMatrix && rows.isNotEmpty()))
+    }
+
+    fun live(o: JsonObject): LiveAnswer {
+        val solved = (o["solved"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.equals("true", true) ?: !o["answer_text"].str().isNullOrBlank()
+        val rows = (o["matrix_rows"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { r ->
+            (r as? kotlinx.serialization.json.JsonArray)?.map { (it as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "" }
+        }?.filter { it.isNotEmpty() } ?: emptyList()
+        val isMatrix = ((o["is_matrix"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true") && rows.isNotEmpty()
+        return LiveAnswer(solved, o["answer_text"].str() ?: "", isMatrix, rows, o["error"].str())
+    }
+
+    /** The answer as a typeset tree: a bracketed matrix, or the answer text (LaTeX or plain). */
+    fun liveNode(a: LiveAnswer): MNode =
+        if (a.isMatrix) MNode.Matrix(a.rows.map { r -> r.map { node(it) } }, '[') else node(a.answerText)
 
     const val SOLVE_SYSTEM = """You are the maths engine of a handwriting note-taking app, covering arithmetic, algebra
 (linear, quadratic, polynomial, systems, inequalities), trigonometry, calculus (limits, derivatives, integrals, series,

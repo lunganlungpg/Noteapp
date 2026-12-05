@@ -72,7 +72,7 @@ class SettingsRepository(private val context: Context) {
         val SCRIBBLE = booleanPreferencesKey("scribble_erase")
         val HOLD = booleanPreferencesKey("hold_to_shape")
         val HOLD_MS = intPreferencesKey("hold_ms")
-        val MODEL = stringPreferencesKey("gemini_model")
+        val MODEL = stringPreferencesKey("gemini_model_v2")
         val MATH_FONT = stringPreferencesKey("math_font")
         val TEXT_FONT = stringPreferencesKey("text_font")
         val PAPER = stringPreferencesKey("paper")

@@ -14,6 +14,7 @@ import com.lungan.noteapp.ink.Stroke
 import com.lungan.noteapp.ai.AiResult
 import com.lungan.noteapp.ai.Box
 import com.lungan.noteapp.ai.Expressions
+import com.lungan.noteapp.ai.GeminiClient
 import com.lungan.noteapp.ai.GeminiException
 import com.lungan.noteapp.ai.InkImage
 import com.lungan.noteapp.ai.InkStroke
@@ -360,7 +361,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     val ghosts = MutableStateFlow<List<Ghost>>(emptyList())
 
     /** What a ghost on the page stands for. [node] is the answer; [problem] explains a "?". */
-    data class GhostTag(val ids: Set<Long>, val node: MNode?, val size: Float, val problem: String? = null, val pending: Boolean = false, val retry: Boolean = false)
+    data class GhostTag(val ids: Set<Long>, val node: MNode?, val size: Float, val problem: String? = null, val pending: Boolean = false,
+                        val retry: Boolean = false, val triedAccurate: Boolean = false)
 
     /** Answers already given, by the exact set of strokes they were read from. */
     private val answered = HashMap<Set<Long>, MNode>()
@@ -368,7 +370,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var keyHintShown = false
     private var lastLiveError: String? = null
 
-    /** Forget answers whose ink was erased or changed. */
+    /** Forget answers whose ink was erased or changed: erasing the "=" or any stroke removes its preview. */
     private fun pruneGhosts(page: Int) {
         val v = view ?: return
         val alive = v.pages.getOrNull(page)?.strokes?.map { it.id }?.toSet() ?: return
@@ -376,43 +378,81 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         ghosts.value = ghosts.value.filter { g -> g.page != page || (g.tag as? GhostTag)?.ids?.let { alive.containsAll(it) } != false }
     }
 
+    /** An equation is locked once a kept answer sits right after its "=": it never triggers again. */
+    private fun locked(page: Int, q: List<InkStroke>, ref: Float): Boolean {
+        val v = view ?: return false
+        val eq = equalsBox(q)
+        return v.pages.getOrNull(page)?.items?.any { it.kind == "math" && it.x >= eq.left && it.x < eq.right + 3f * ref && kotlin.math.abs((it.y - it.size * 0.35f) - eq.cy) < 1.2f * ref } == true
+    }
+
+    private fun equalsBox(q: List<InkStroke>): Box {
+        val box = Box.union(q.map { it.box })
+        val bars = q.filter { it.box.height < 0.4f * it.box.width }.sortedByDescending { it.box.right }.take(2)
+        return if (bars.isEmpty()) box else Box.union(bars.map { it.box })
+    }
+
+    private fun liveReady(): Boolean {
+        if (g.keys.hasKey) return true
+        if (!keyHintShown) { keyHintShown = true; toast.value = "Add your Gemini API key (gear button → Live maths settings) and every \"=\" gets an answer." }
+        return false
+    }
+
+    /** The core trigger: the last two strokes form an "=" and the pen has rested 800 ms. */
+    fun onEqualsWritten(page: Int, top: Long, bottom: Long) = viewModelScope.launch {
+        val v = view ?: return@launch
+        pruneGhosts(page)
+        val all = inkOf(v.pages.getOrNull(page)?.strokes ?: return@launch)
+        val (q, ref) = withContext(Dispatchers.Default) { Expressions.questionFor(all, top, bottom) } ?: return@launch
+        question(page, q, ref)
+    }
+
     /**
-     * After a pause in writing: every expression touched by the new ink that ends in "=" is sent to
-     * Gemini (crop + whole page for context), and the answer is written after the "=".
+     * Fallback after any pause in writing: an expression touched by the new ink that ends in "="
+     * (for example when the "=" was written before a ÷ dot or a missing bracket) is answered too.
      */
     fun onInkIdle(page: Int, recent: List<Stroke>) = viewModelScope.launch {
         val v = view ?: return@launch
         pruneGhosts(page)
         val all = inkOf(v.pages[page].strokes)
         val (questions, ref) = withContext(Dispatchers.Default) { Expressions.questions(all, recent.map { it.id }.toSet()) }
-        if (questions.isEmpty()) return@launch
-        if (!g.keys.hasKey) {
-            if (!keyHintShown) { keyHintShown = true; toast.value = "Add your Gemini API key in Settings → Gemini and live maths will answer every \"=\"." }
-            return@launch
+        for (q in questions) question(page, q, ref)
+    }
+
+    private fun question(page: Int, q: List<InkStroke>, ref: Float) {
+        if (!liveReady()) return
+        val ids = q.map { it.id }.toSet()
+        if (ids in inFlight || locked(page, q, ref)) return
+        val known = answered[ids]
+        if (known != null) {
+            if (ghosts.value.none { (it.tag as? GhostTag)?.ids == ids }) showGhost(page, q, ref, GhostTag(ids, known, size(ref)))
+            return
         }
-        for (q in questions) {
-            val ids = q.map { it.id }.toSet()
-            if (ids in inFlight) continue
-            val known = answered[ids]
-            if (known != null) {
-                if (ghosts.value.none { (it.tag as? GhostTag)?.ids == ids }) showGhost(page, q, ref, GhostTag(ids, known, size(ref)))
-                continue
-            }
-            launch { answer(page, q, ref) }
-        }
+        viewModelScope.launch { answer(page, q, ref, accurate = false) }
     }
 
     private fun size(ref: Float) = (ref * 1.15f).coerceIn(28f, 100f)
 
-    private suspend fun answer(page: Int, q: List<InkStroke>, ref: Float) {
+    /**
+     * Sends the cropped equation (and the page above it as context) to Gemini and shows the reply.
+     * [accurate] (the "?" retry) uses the higher-accuracy model and the whole page.
+     */
+    private suspend fun answer(page: Int, q: List<InkStroke>, ref: Float, accurate: Boolean) {
         val v = view ?: return
         val ids = q.map { it.id }.toSet()
         inFlight += ids
         showGhost(page, q, ref, GhostTag(ids, null, size(ref), pending = true))
-        val strokes = v.strokesById(page, ids)
         val result = runCatching {
-            val parts = withContext(Dispatchers.Default) { images(page, strokes) } + Part.Text("Work out what goes after the final \"=\" of image 1.")
-            ask(parts, MathAi.LIVE_SYSTEM)
+            val parts = withContext(Dispatchers.Default) {
+                val box = Box.union(q.map { it.box })
+                val pageInk = v.pages[page].strokes.filter { it.tool != "highlighter" }
+                // context: the page above the equation (definitions), or the whole page on a retry
+                val context = if (accurate) pageInk else pageInk.filter { s -> s.points.minOf { it.y } < box.bottom + 0.2f * ref }
+                listOf(Part.Text("Image 1: the expression ending with \"=\"."), Part.Png(InkImage.crop(q.map { it.points }, ref)),
+                    Part.Text(if (accurate) "Image 2: the whole page, the expression outlined in orange." else "Image 2: the page above the expression (outlined in orange), for definitions."),
+                    Part.Png(InkImage.page(toR(context), box, PAGE_W, PAGE_H)))
+            }
+            val model = if (accurate) GeminiClient.ACCURATE_MODEL else null
+            geminiLock.withLock { withContext(Dispatchers.IO) { MathAi.live(g.gemini.generate(parts, MathAi.LIVE_SYSTEM, MathAi.liveSchema, modelId = model)) } }
         }
         inFlight -= ids
         // the ink may have changed while Gemini was thinking
@@ -420,55 +460,60 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (!still) { ghosts.value = ghosts.value.filter { (it.tag as? GhostTag)?.ids != ids }; return }
         result.onSuccess { a ->
             lastLiveError = null
-            if (a.answered) {
-                val node = MathAi.node(a.answer!!)
+            if (a.ok) {
+                val node = MathAi.liveNode(a)
                 answered[ids] = node
                 showGhost(page, q, ref, GhostTag(ids, node, size(ref)))
-            } else showGhost(page, q, ref, GhostTag(ids, null, size(ref), a.note ?: "Gemini read \"${a.reading}\" but couldn't work it out. Tap to open it."))
+            } else showGhost(page, q, ref, GhostTag(ids, null, size(ref), a.error ?: "Gemini couldn't solve this. Tap ? to retry with the accurate model.", retry = !accurate, triedAccurate = accurate))
         }.onFailure { e ->
-            val retry = e is GeminiException && (e.rateLimited || e.code >= 500) || e is java.io.IOException
             val why = friendly(e)
             // say why once, so a page full of "?" is never a mystery
             if (why != lastLiveError) { lastLiveError = why; toast.value = why }
-            showGhost(page, q, ref, GhostTag(ids, null, size(ref), why, retry = retry || e is GeminiException))
+            val transient = e is GeminiException && (e.rateLimited || e.code >= 500) || e is java.io.IOException
+            showGhost(page, q, ref, GhostTag(ids, null, size(ref), why, retry = transient || !accurate, triedAccurate = accurate && !transient))
         }
     }
 
     private fun showGhost(page: Int, q: List<InkStroke>, ref: Float, tag: GhostTag) {
         val v = view ?: return
         val box = Box.union(q.map { it.box })
-        // the answer sits just after the "=", on its line
-        val eq = q.filter { it.box.height < 0.3f * it.box.width }.maxByOrNull { it.box.right }?.box ?: box
+        // the answer sits just right of the "=", on its baseline
+        val eq = equalsBox(q)
         val sz = tag.size
-        val node = tag.node ?: MNode.Tok(if (tag.pending) "…" else "?", MNode.Kind.OP)
-        val color = when { tag.node != null -> 0xFFC8553D.toInt(); else -> 0xFF8A8F98.toInt() }
+        val node = tag.node ?: MNode.Tok("?", MNode.Kind.OP)
+        // light grey preview; tap to keep it in dark ink
+        val color = if (tag.node != null) 0xFF9AA0A6.toInt() else 0xFF8A8F98.toInt()
         val font = settings.value.mathFont
         val laid: Laid = runCatching { g.painter.layout(node, sz, font, "ghost-${node.toPlain()}-$color") }.getOrNull() ?: return
         val x = maxOf(eq.right, box.right) + sz * 0.35f
-        val y = eq.cy + sz * 0.3f
+        val y = eq.bottom + 0.1f * sz
         ghosts.value = ghosts.value.filter { (it.tag as? GhostTag)?.ids?.none { id -> id in tag.ids } != false } +
-            Ghost(v.newId(), page, x, y, laid, color, font, tag)
+            Ghost(v.newId(), page, x, y, laid, color, font, tag, pulse = tag.pending)
     }
 
-    /** Tapping an answer keeps it on the page; tapping "?" retries or opens the maths sheet. */
+    /** Tap a preview to keep it as dark ink (and lock the equation); tap "?" to retry with the accurate model, then to fix. */
     fun acceptGhost(gh: Ghost) {
         val v = view ?: return
         val tag = gh.tag as? GhostTag ?: return
         if (tag.pending) return
+        val strokes = v.pages[gh.page].strokes.filter { it.id in tag.ids }
         if (tag.node == null) {
-            toast.value = tag.problem
-            val strokes = v.pages[gh.page].strokes.filter { it.id in tag.ids }
-            if (tag.retry) {
+            if (tag.retry || !tag.triedAccurate) {
                 val q = inkOf(strokes)
+                if (q.isEmpty()) return
                 val ref = Expressions.localRef(inkOf(v.pages[gh.page].strokes), tag.ids)
-                viewModelScope.launch { answer(gh.page, q, ref) }
+                toast.value = "Retrying with ${GeminiClient.ACCURATE_MODEL} and the whole page…"
+                viewModelScope.launch { answer(gh.page, q, ref, accurate = true) }
             } else if (strokes.isNotEmpty()) {
+                // the accurate model couldn't either: open the sheet to fix the reading
+                toast.value = tag.problem
                 ghosts.value = ghosts.value.filter { it.id != gh.id }
                 openMath(gh.page, strokes)
             }
             return
         }
         ghosts.value = ghosts.value.filter { it.id != gh.id }
-        v.addItem(gh.page, PageItem(v.newId(), "math", tag.node.toPlain(), tag.node.toLatex(), gh.x, gh.y, tag.size, colorArgb = 0xFF1D2B44, font = gh.font))
+        answered.remove(tag.ids)
+        v.addItem(gh.page, PageItem(v.newId(), "math", tag.node.toLatex(), tag.node.toLatex(), gh.x, gh.y, tag.size, colorArgb = 0xFF1D2B44, font = gh.font))
     }
 }

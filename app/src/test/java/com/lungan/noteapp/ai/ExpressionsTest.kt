@@ -72,4 +72,20 @@ class ExpressionsTest {
         val frame = line(60f, 80f, 60f + 12 * H, 80f) // a long frame edge touching the line
         assertFalse(frame in groupOf(s.first()))
     }
+
+    @Test fun equalsHeuristicOnTheLastTwoStrokes() {
+        fun b(l: Float, t: Float, r: Float, bt: Float) = Box(l, t, r, bt)
+        assertTrue(Expressions.isEqualsPair(b(0f, 0f, 40f, 3f), b(2f, 14f, 41f, 17f)))
+        assertFalse("too far apart", Expressions.isEqualsPair(b(0f, 0f, 40f, 3f), b(0f, 60f, 40f, 63f)))
+        assertFalse("not stacked", Expressions.isEqualsPair(b(0f, 0f, 40f, 3f), b(60f, 0f, 100f, 3f)))
+        assertFalse("not flat", Expressions.isEqualsPair(b(0f, 0f, 40f, 30f), b(0f, 14f, 40f, 17f)))
+        assertFalse("very different widths", Expressions.isEqualsPair(b(0f, 0f, 80f, 3f), b(0f, 14f, 20f, 17f)))
+        // the whole equation is found from the "=" pair; an answered line is not asked again
+        val s = sum(100f, 100f)
+        val eq = ink.takeLast(2).map { it.id }
+        val (q, _) = Expressions.questionFor(ink, eq[0], eq[1])!!
+        assertEquals(s, q.map { it.id }.toSet())
+        sym(100f + 3.2f * H, 100f)
+        assertEquals(null, Expressions.questionFor(ink, eq[0], eq[1]))
+    }
 }

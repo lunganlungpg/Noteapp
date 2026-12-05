@@ -127,6 +127,7 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
         view.listener = object : InkListener {
             override fun onPageChanged(page: Int) = vm.onPageChanged(page)
             override fun onInkIdle(page: Int, recent: List<Stroke>) { vm.onInkIdle(page, recent) }
+            override fun onEqualsWritten(page: Int, top: Long, bottom: Long) { vm.onEqualsWritten(page, top, bottom) }
             override fun onSelection(sel: Selection?) { selection = sel }
             override fun onItemTapped(page: Int, item: PageItem, x: Float, y: Float) { itemMenu = Triple(page, item, x to y) }
             override fun onGhostTapped(g: Ghost) { vm.acceptGhost(g); Haptics.perform(view, HapticKind.CONFIRM) }
@@ -163,6 +164,9 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
         }
     }
 
+    var showAiSettings by remember { mutableStateOf(false) }
+    if (showAiSettings) com.lungan.noteapp.ui.settings.GeminiSettingsDialog { showAiSettings = false }
+
     BackHandler { scope.launch { vm.saveNow(); onBack() } }
     DisposableEffect(Unit) { onDispose { vm.saveOnExit() } }
 
@@ -180,6 +184,10 @@ fun EditorScreen(noteId: Long, onBack: () -> Unit, onOpenLab: (String) -> Unit) 
             Toolbar(tool, { tool = it; Haptics.perform(view, HapticKind.TICK) }, color, { showPenPanel = !showPenPanel },
                 canUndo, canRedo, { view.undo() }, { view.redo() })
             Spacer(Modifier.width(10.dp))
+            Surface(shape = CircleShape, tonalElevation = 3.dp, shadowElevation = 4.dp) {
+                IconButton(onClick = { showAiSettings = true }) { Icon(Icons.Rounded.Settings, "Live maths settings") }
+            }
+            Spacer(Modifier.width(8.dp))
             Surface(shape = CircleShape, tonalElevation = 3.dp, shadowElevation = 4.dp) {
                 Box {
                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Rounded.MoreVert, "More") }
