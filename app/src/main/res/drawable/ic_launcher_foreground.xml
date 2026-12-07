@@ -1,16 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#FF1F2933"
-        android:pathData="M30,68 L30,40 L48,40 L48,46 L36,46 L36,52 L46,52 L46,58 L36,58 L36,68 z" />
-    <path
-        android:fillColor="#FFE07A3C"
-        android:pathData="M58,70 L82,46 L78,42 L54,66 Z" />
-    <path
-        android:fillColor="#FF1F2933"
-        android:pathData="M82,46 L86,50 L62,74 L58,70 Z" />
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/ic_livemaths_art"
+        android:gravity="center" />
+</layer-list>
