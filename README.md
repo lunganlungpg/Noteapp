@@ -1,22 +1,48 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# ✍️ LiveMaths Note 3.x
 
-# Run and deploy your AI Studio app
+**Write maths by hand, draw an equals sign, and the answer appears on the page.**
 
-This contains everything you need to run your app locally.
+This repository is the 3.x generation of LiveMaths Note: a lean Android notebook
+for handwritten maths. Development continues in
+[**lunganlungpg/my-note**](https://github.com/lunganlungpg/my-note) (7.x), which
+adds a calendar, graphing calculator, unit converter, PDF export and
+multi-provider AI. Use this one if you want the small, focused original.
 
-View your app in AI Studio: https://ai.studio/apps/870111e8-bbf7-4e47-9b1e-a51f4819ef82
+## What it does
 
-## Run Locally
+- **Handwriting canvas** with multi-page notebooks, stored locally in a Room
+  database.
+- **Equals-sign detection:** `EqualsSignDetector` and `StrokeClusterer` find the
+  `=` you just drew and gather the ink that belongs to that equation.
+- **Inline solving with Gemini:** the strokes are rendered to a bitmap
+  (`ContextBitmapRenderer`) and solved by Gemini, either the built-in Firebase
+  AI Logic backend (protected by App Check) or your own API key, which is kept
+  encrypted on the device (`EncryptedSettingsRepository`).
+- **Matrix rendering** for answers that are matrices, because `[[1,2],[3,4]]`
+  deserves better than a string.
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+## Download
 
+Get the APK from the [v3.4 release](https://github.com/lunganlungpg/Noteapp/releases/tag/v3.4).
+Requires Android 7.0 or newer.
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
-7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
+## Build from source
+
+1. Open the project in [Android Studio](https://developer.android.com/studio) and let Gradle sync.
+2. Run the `app` configuration on a device or emulator.
+
+No `.env` file or API key is needed to build. To use your own Gemini key, paste it
+in the app's **Settings**.
+
+Builds are signed with the committed `debug.keystore` on purpose: every build,
+local or from CI, then installs as an update over the previous one instead of
+asking you to uninstall first. It is a development key, not a Play Store key.
+
+## Tests and CI
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+[`build.yml`](.github/workflows/build.yml) runs the unit tests and builds the APK
+on every push.
