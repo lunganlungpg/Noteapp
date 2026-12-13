@@ -40,11 +40,17 @@ jobs:
       - name: Publish release
         if: github.ref == 'refs/heads/main'
         run: |
-          cp app/build/outputs/apk/release/*.apk LiveMaths-Note-v3.4-release.apk
-          cp app/build/outputs/apk/debug/*.apk LiveMaths-Note-v3.4-debug.apk
-          gh release create v3.4 LiveMaths-Note-v3.4-release.apk LiveMaths-Note-v3.4-debug.apk \
+          # One release per versionName: bump it in app/build.gradle.kts to publish a new one.
+          v=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "Release v$v already exists; bump versionName to publish a new one."
+            exit 0
+          fi
+          cp app/build/outputs/apk/release/*.apk "LiveMaths-Note-v$v-release.apk"
+          cp app/build/outputs/apk/debug/*.apk "LiveMaths-Note-v$v-debug.apk"
+          gh release create "v$v" "LiveMaths-Note-v$v-release.apk" "LiveMaths-Note-v$v-debug.apk" \
             --target "$GITHUB_SHA" \
-            --title "LiveMaths Note 3.4" \
-            --notes "Install LiveMaths-Note-v3.4-release.apk. Open Settings (gear), choose Custom API Key, paste your Gemini key and press Test Connection. The debug APK is for testing only."
+            --title "LiveMaths Note $v" \
+            --notes "Install LiveMaths-Note-v$v-release.apk. Open Settings (gear), choose Custom API Key, paste your Gemini key and press Test Connection. The debug APK is for testing only."
         env:
           GH_TOKEN: ${{ github.token }}
